@@ -14,7 +14,7 @@ tasks.register('buildWolfUi', Exec) {
     onlyIf { !project.hasProperty('skipUi') }
     workingDir uiWeb
     inputs.dir(new File(uiWeb, 'src'))
-    inputs.files(['sheet.html', 'package.json', 'vite.config.js', 'tailwind.config.js', 'postcss.config.js'].collect { new File(uiWeb, it) })
+    inputs.files(['sheet.html', 'package.json', 'vite.config.js', 'tailwind.config.js'].collect { new File(uiWeb, it) })
     outputs.file(file('engine-assets/ui/sheet.html'))
     commandLine(isWindows ? ['cmd', '/c', 'npm', 'run', 'build'] : ['npm', 'run', 'build'])
 }
