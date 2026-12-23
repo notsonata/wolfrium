@@ -228,6 +228,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (!paused && !destroyed && !stopped) android.view.Choreographer.getInstance().postFrameCallback(this);
     }};
 
+    GameLog log = new GameLog(null);
+
     final ArrayList<String> traceLines = new ArrayList<>();
 
     /** Opt-in state capture for reproducible device diagnostics, without changing game state. */
@@ -273,6 +275,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         audioFocus = new AudioFocus(this, this::pauseTracks, this::resumeTracks);
         String importedDir = getIntent().getStringExtra("gameDir");
         if (importedDir != null) gameDir = new File(importedDir);
+        log = new GameLog(logFile());
+        log.begin(this);
+        log.about("FOLDER " + (gameDir == null ? getPackageName() : gameDir.getName())); // known even when the game cannot be read
+        GameLog.watch(log);
         // Detailed command traces are expensive. Opt in for just this launch.
         boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         if (debuggable && getIntent().getBooleanExtra("trace", false))
@@ -329,6 +335,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         // The player's profile for this game, when it suits the format family: it wins over the measured one and any plugin's.
         int profileChoice = settings.number(GameSettings.PLAYER_VERSION);
         if (GameSettings.playerVersionFits(profileChoice, "wolf3".equals(config.optString("formatFamily")))) config.put("playerVersion", profileChoice);
+        log.about("GAME " + config.optString("title") + " · " + config.optString("formatFamily") + " · engine " + config.optInt("engineVersion") + " · player " + config.optInt("playerVersion")
+            + " · " + config.optInt("screenWidth") + "x" + config.optInt("screenHeight") + " · code page " + config.optInt("textCodePage"));
         compatibility = new WolfCompatibility(config);
         pics.compat = compatibility;
         profile = optionalJson("profile.json");
@@ -369,6 +377,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (used.isEmpty()) return;
         for (int i = used.size() - 1; i >= 0; i--) used.get(i).apply(config);
         overlay = PluginOverlay.of(folders);
+        for (PluginStore.Installed p : plugins) if (p.enabled) log.about("PLUGIN " + p.folder.getName());
         pluginText = PluginText.of(used, this::record);
     }
 
@@ -559,11 +568,26 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     void fatal(Exception e) {
         Log.e(TAG, "Runtime", e);
         if (stopped) return; // the first error is the one to report
+        log.error("Read error", main == null || main.finished() ? null : "Foreground event at the time:\n" + main.report(), e);
         stopped = true;
         handler.removeCallbacksAndMessages(null); // a restart or load already asked for would run the game under the notice
-        if (sheet == null) { new AlertDialog.Builder(this).setTitle(T("Error de lectura", "Read error")).setMessage(e.toString()).setPositiveButton(T("Cerrar", "Close"), (d, w) -> finish()).show(); return; }
+        if (sheet == null) { new AlertDialog.Builder(this).setTitle(T("Error de lectura", "Read error")).setMessage(e.toString()).setPositiveButton(T("Cerrar", "Close"), (d, w) -> finish()).setNeutralButton(logLabel(), (d, w) -> { saveLog(); finish(); }).show(); return; }
+        fatalNotice(e);
+    }
+
+    private void fatalNotice(Exception e) {
         sheet.show(WebSheet.notice("error", T("Error de lectura", "Read error"), T("Wolfrium no pudo leer un archivo de este juego. Volver a importarlo suele resolverlo.", "Wolfrium could not read a file of this game. Importing it again usually fixes it."),
-            e.toString(), T("close|Cerrar el juego|primary", "close|Close the game|primary")), a -> finish());
+            e.toString(), "log|" + logLabel() + "|ghost", T("close|Cerrar el juego|primary", "close|Close the game|primary")), a -> {
+            if ("log".equals(a.optString("id"))) { fatalNotice(e); saveLog(); } else finish();
+        });
+    }
+
+    private static String logLabel() { return T("Guardar registro", "Save log"); }
+    private File logFile() { return gameDir == null ? new File(getFilesDir(), "log.txt") : GameLog.of(gameDir); }
+    /** The compatibility warnings go along: they may explain what the player saw. */
+    private void saveLog() {
+        log.finish(issues);
+        android.widget.Toast.makeText(this, GameLog.share(this, logFile(), gameDir == null ? getPackageName() : gameDir.getName()), android.widget.Toast.LENGTH_LONG).show();
     }
     JSONArray rows(int type) throws Exception { return systemTypes.getJSONObject(type).getJSONArray("rows"); }
 
@@ -613,6 +637,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         JSONArray setting = rows(0).getJSONArray(id);
         String path = setting.getString(0).replace('\\', '/'), file = path.substring(path.lastIndexOf('/') + 1);
         if (Interpreter.TRACE != null) Interpreter.TRACE.accept("MAP " + id + " " + file);
+        log.step("MAP " + id + " " + file + " · hero " + hero.x + "," + hero.y);
         JSONObject found = null;
         int index = -1;
         for (int i = 0; i < maps.length(); i++) if (maps.getJSONObject(i).getString("file").equalsIgnoreCase(file)) { index = i; break; }
@@ -777,6 +802,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     void startCommon(int id, boolean autorun) {
         JSONObject ce = commonById.get(id);
         if (Interpreter.TRACE != null) Interpreter.TRACE.accept("START común " + id + " " + ce.optString("name") + (autorun ? " (autoejecución)" : " (reservado)"));
+        log.step("START common " + id + " " + ce.optString("name") + (autorun ? " (autorun)" : ""));
         try {
             main = new Interpreter(this, T("Común ", "Common ") + id + " " + ce.optString("name"), false, ce.getJSONArray("commands"), new Memory.Ctx(mapId, -1, id));
             mainCommon = autorun ? id : -1; mainAutorun = -1;
@@ -786,6 +812,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
 
     void startEvent(Actor a, boolean autorun) throws Exception {
         if (Interpreter.TRACE != null) Interpreter.TRACE.accept("START evento " + a.id + " " + a.event.optString("name") + (autorun ? " (autoejecución)" : ""));
+        log.step("START event " + a.id + " " + a.event.optString("name") + (autorun ? " (autorun)" : ""));
         main = new Interpreter(this, map.getString("file") + " / " + a.event.optString("name") + " (" + a.id + ")", false, a.page.getJSONArray("commands"), eventCtx(a.id));
         mainCommon = -1; mainAutorun = autorun ? a.id : -1;
         runInterpreter(main);
@@ -827,25 +854,31 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             // iterations take 5 frames, 200000 take 10.
             if (ran >= left && !in.finished()) { in.waitFrames = 5; frameCommands = 0; }
         }
-        catch (Interpreter.Unsupported u) { failed(in, u.code, u.getMessage()); }
-        catch (Exception e) { Log.e(TAG, "Interpreter", e); failed(in, -1, e.toString()); }
+        catch (Interpreter.Unsupported u) { failed(in, u.code, u.getMessage(), u); }
+        catch (Exception e) { Log.e(TAG, "Interpreter", e); failed(in, -1, e.toString(), e); }
     }
 
-    void failed(Interpreter in, int code, String reason) {
+    void failed(Interpreter in, int code, String reason, Exception e) {
         String detail = in.location() + T(" · comando ", " · command ") + code + "\n" + reason;
         record(T("Detenido: comando ", "Stopped: command ") + code + " · " + reason);
         Log.w(TAG, detail);
+        log.error((in.background ? "Parallel event" : "Event") + " stopped: command " + code + " · " + reason, in.report(), e);
         if (in.background) {
-            for (Map.Entry<Integer, Interpreter> e : parallelCommon.entrySet()) if (e.getValue() == in) haltedCommon.add(e.getKey());
-            for (Map.Entry<Integer, Interpreter> e : parallelMap.entrySet()) if (e.getValue() == in) haltedMap.add(e.getKey());
+            for (Map.Entry<Integer, Interpreter> p : parallelCommon.entrySet()) if (p.getValue() == in) haltedCommon.add(p.getKey());
+            for (Map.Entry<Integer, Interpreter> p : parallelMap.entrySet()) if (p.getValue() == in) haltedMap.add(p.getKey());
             in.abort();
             return;
         }
         in.blocked = true; uiBlocked = true;
+        stoppedNotice(in, detail);
+    }
+
+    private void stoppedNotice(Interpreter in, String detail) {
         sheet.show(WebSheet.notice("error", T("Evento detenido", "Event stopped"),
                 T("Wolfrium no pudo ejecutar esta instrucción. Si omites el evento, podrías perder parte de la escena o impedir que avance la partida.",
                   "Wolfrium could not run this instruction. Skipping the event may lose part of the scene or stop the game from progressing."),
-                detail, T("title|Volver al título|ghost", "title|Back to title|ghost"), T("skip|Continuar sin este evento|primary", "skip|Continue without this event|primary")), a -> {
+                detail, "log|" + logLabel() + "|ghost", T("title|Volver al título|ghost", "title|Back to title|ghost"), T("skip|Continuar sin este evento|primary", "skip|Continue without this event|primary")), a -> {
+            if ("log".equals(a.optString("id"))) { uiBlocked = true; stoppedNotice(in, detail); saveLog(); return; }
             uiBlocked = false;
             if ("skip".equals(a.optString("id"))) {
                 if (mainCommon >= 0) haltedCommon.add(mainCommon);
@@ -856,7 +889,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         });
     }
 
-    void record(String issue) { if (issues.merge(issue, 1, Integer::sum) == 1) Log.i(TAG, issue); }
+    void record(String issue) { if (issues.merge(issue, 1, Integer::sum) == 1) { Log.i(TAG, issue); if (!dryRun) log.step("WARNING " + issue); } }
 
     // ---------------------------------------------------------------- Interpreter.Host
 
@@ -1982,6 +2015,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
 
     @Override public void saveGame(File file) throws Exception {
         if (dryRun) return;
+        log.step("SAVE " + file.getName());
         JSONObject snap = memory.snapshot();
         snap.put("defaultsVersion", SAVE_DEFAULTS_VERSION);
         snap.getJSONObject("numbers").put("9000029", system(29)).put("9000030", system(30));
@@ -2042,6 +2076,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     /** Applied after the current frame: replaces variables, the changeable DB and the position. */
     @Override public void loadGame(File file) throws Exception {
         if (dryRun) return;
+        log.step("LOAD " + file.getName());
         JSONObject snap;
         try { snap = readSave(file); if (snap.has("pc")) fitToGame(snap); }
         catch (PcSave.Unreadable e) { handler.post(() -> loadFailed(file, e)); return; }
@@ -3249,7 +3284,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             WebSheet.section("Plugins", pluginItems()),
             WebSheet.named("tools", WebSheet.section(T("Herramientas", "Tools"),
                 WebSheet.item("map", "map", T("Explorar mapa", "Explore map"), null),
-                counted(WebSheet.item("issues", "shield", T("Estado de compatibilidad", "Compatibility status"), null), issues.size()))));
+                counted(WebSheet.item("issues", "shield", T("Estado de compatibilidad", "Compatibility status"), null), issues.size()),
+                WebSheet.item("log", "code", logLabel(), T("Para informar de un problema de este juego", "To report a problem with this game")))));
         WebSheet.openTab(menu, tab);
         WebSheet.image(menu, WebSheet.gameImage(this, gameDir));
         sheet.show(menu, a -> {
@@ -3279,6 +3315,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 case "screenshot": handler.postDelayed(this::screenshot, 250); break;
                 case "map": chooseMap(); break;
                 case "issues": showIssues(); break;
+                case "log": saveLog(); break;
             }
             immersive();
         });
@@ -3390,6 +3427,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         android.view.Choreographer.getInstance().removeFrameCallback(tick);
         pauseTracks();
         audioFocus.abandon();
+        log.flush(); // Android may end the app from here on
     }
     /** In the background the decoded images are the bulk of the memory; they are read again when drawn. */
     @Override public void onTrimMemory(int level) {
@@ -3442,7 +3480,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             choreographer.postFrameCallback(tick);
         }
     }
-    @Override protected void onDestroy() { destroyed = true; handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { destroyed = true; GameLog.unwatch(log); handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
 
     // ---------------------------------------------------------------- rendering
 

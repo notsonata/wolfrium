@@ -136,6 +136,9 @@ No. Wolfrium is only for games made with WOLF RPG Editor (ウディタ / WOLF RP
 **Can I use my PC saves?**
 Yes, in beta. If the folder you import has a `Save` folder, its `.sav` files come with the game. For a game already in the library, tap it and choose **Import PC saves**. Then load them from the game's own menu. Variables, databases, party, map position, music and pictures are restored; map events start again from their map. Saves of WOLF Pro games with their own encryption are not supported, and Wolfrium's saves cannot be taken back to the PC.
 
+**A game stops with a warning. How do I report it?**
+Choose **Save log** in the warning, in the game's menu (**More**) or on the game's page in the library. On Android 10 or newer it is saved to `Download/Wolfrium` and you can send it from there; on Android 8 and 9 you choose where to send it. It holds the command that failed with its variables and texts (a name you typed in the game can be among them), the last steps of the game, and your phone's model and Android version. Wolfrium never sends it by itself.
+
 ## License
 
 © 2026 JeremyDaaxel. All rights reserved.

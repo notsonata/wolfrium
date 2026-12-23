@@ -229,6 +229,42 @@ final class Interpreter {
         return s.toString();
     }
 
+    /** For the log: the command that failed among its neighbours, the variables it names, and who called it. */
+    String report() {
+        StringBuilder s = new StringBuilder();
+        boolean top = true;
+        for (Frame f : stack) {
+            int at = Math.max(0, f.pc - 1);
+            s.append(top ? "In " : "Called from ").append(f.origin).append(" · line ").append(at).append(" · map ").append(f.ctx.mapId).append(", event ").append(f.ctx.eventId).append(", common ").append(f.ctx.ceId).append('\n');
+            for (int i = Math.max(0, top ? at - 6 : at); i < Math.min(f.cmds.length(), at + (top ? 4 : 1)); i++) {
+                JSONObject c = f.cmds.optJSONObject(i);
+                String line = c == null ? "?" : c.optInt("code") + " " + c.optJSONArray("args") + " " + c.optJSONArray("strings");
+                s.append(i == at ? " > " : "   ").append(i).append(": ").append(line.length() > 600 ? line.substring(0, 600) + "…" : line).append('\n');
+            }
+            if (top) values(s, f, at);
+            top = false;
+        }
+        return s.toString();
+    }
+
+    private void values(StringBuilder s, Frame f, int at) {
+        JSONObject c = f.cmds.optJSONObject(at);
+        JSONArray args = c == null ? null : c.optJSONArray("args");
+        java.util.LinkedHashSet<Integer> addresses = new java.util.LinkedHashSet<>();
+        for (int i = 0; args != null && i < args.length(); i++) if (args.optInt(i) >= 1000000) addresses.add(args.optInt(i));
+        java.util.HashSet<Integer> named = new java.util.HashSet<>(addresses);
+        if (f.ctx.ceId >= 0) for (int n = 0; n < 100; n++) addresses.add(1600000 + n);
+        for (int address : addresses) {
+            if (address >= 8000000 && address < 9000000) continue; // reading one draws a random number
+            try {
+                Memory m = host.memory();
+                String value = m.isString(address, f.ctx) ? "\"" + m.getS(address, f.ctx) + "\"" : String.valueOf(m.get(address, f.ctx));
+                if (!named.contains(address) && (value.equals("0") || value.equals("\"\""))) continue;
+                if (!value.equals(String.valueOf(address))) s.append("   ").append(address).append(" = ").append(value.length() > 200 ? value.substring(0, 200) + "…" : value).append('\n');
+            } catch (Exception notReadable) { s.append("   ").append(address).append(" = ? ").append(notReadable.getMessage()).append('\n'); }
+        }
+    }
+
     /** Advances one logic frame of waiting. */
     void frame() { if (waitFrames > 0) waitFrames--; }
 

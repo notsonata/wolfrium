@@ -310,6 +310,7 @@ final class GameImport {
                     : org.wolfnative.sample.WolfImporter.noSpace(e) ? c.getString(R.string.import_no_space, (int) (needed >> 20))
                     : e.getClass().getSimpleName() + ": " + e.getMessage();
             android.util.Log.e("Wolfrium", "Import", e);
+            org.wolfnative.sample.GameLog.failure(c, "Import", e);
             finish(l -> l.failed(message));
         }
     }

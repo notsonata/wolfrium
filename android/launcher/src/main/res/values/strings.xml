@@ -44,6 +44,8 @@
     <string name="installed_apk">Installed APK</string>
     <string name="welcome">Welcome to Wolfrium</string>
     <string name="welcome_text">Tap “+ Open folder” and choose your game\'s folder (the one with Game.exe). Wolfrium makes a copy; your folder is not changed.\n\nMore tips under the ? button.</string>
+    <string name="log_save">Save log</string>
+    <string name="log_save_detail">To report a problem with this game</string>
     <string name="saves_import">Import PC saves</string>
     <string name="saves_import_detail">SaveData01.sav… from the game\'s Save folder</string>
     <string name="saves_reading">Reading the saves…</string>

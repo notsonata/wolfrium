@@ -42,6 +42,8 @@
     <string name="installed_apk">APK instalada</string>
     <string name="welcome">Bienvenido a Wolfrium</string>
     <string name="welcome_text">Toca «+ Abrir directorio» y elige la carpeta de tu juego (la que tiene Game.exe). Wolfrium hace una copia; tu carpeta no se toca.\n\nMás consejos en el botón ?.</string>
+    <string name="log_save">Guardar registro</string>
+    <string name="log_save_detail">Para informar de un problema de este juego</string>
     <string name="saves_import">Importar partidas de PC</string>
     <string name="saves_import_detail">SaveData01.sav… de la carpeta Save del juego</string>
     <string name="saves_reading">Leyendo las partidas…</string>

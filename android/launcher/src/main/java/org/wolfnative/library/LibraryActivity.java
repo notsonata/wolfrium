@@ -80,6 +80,12 @@ public final class LibraryActivity extends Activity {
     private void notice(String tone, String title, String message) {
         sheet.show(org.wolfnative.sample.WebSheet.notice(tone, title, message, null, "ok|" + getString(R.string.ok) + "|primary"), a -> {});
     }
+    private void importFailed(String message) {
+        sheet.show(org.wolfnative.sample.WebSheet.notice("error", getString(R.string.import_failed), message, null, "log|" + getString(R.string.log_save) + "|ghost", "ok|" + getString(R.string.ok) + "|primary"), a -> {
+            if ("log".equals(a.optString("id"))) saveLog(org.wolfnative.sample.GameLog.ofImports(this), "import");
+        });
+    }
+    private void saveLog(File log, String name) { toast(org.wolfnative.sample.GameLog.share(this, log, name)); }
     private final GameImport.Listener importListener = new GameImport.Listener() {
         @Override public void progress(String text) { showProgress(text); }
         @Override public void done(File game, String name, org.wolfnative.sample.SaveImport saves) {
@@ -91,7 +97,7 @@ public final class LibraryActivity extends Activity {
         }
         @Override public void failed(String message) {
             hideProgress();
-            notice("error", getString(R.string.import_failed), message);
+            importFailed(message);
         }
     };
 
@@ -109,7 +115,7 @@ public final class LibraryActivity extends Activity {
         }
         @Override public void failed(String message) {
             hideProgress();
-            notice("error", getString(R.string.import_failed), message);
+            importFailed(message);
         }
     };
 
@@ -828,6 +834,11 @@ public final class LibraryActivity extends Activity {
                 org.wolfnative.sample.WebSheet.item("saves", "folder", getString(R.string.saves_import), getString(R.string.saves_import_detail)),
                 org.wolfnative.sample.WebSheet.item("reimport", "refresh", es ? "Reimportar" : "Import again", null),
                 org.wolfnative.sample.WebSheet.item("cover", "photo", es ? "Cambiar foto" : "Change picture", null)));
+        File log = org.wolfnative.sample.GameLog.of(dir);
+        if (log.isFile()) try {
+            org.json.JSONArray sections = menu.getJSONArray("sections");
+            sections.getJSONObject(sections.length() - 1).getJSONArray("items").put(org.wolfnative.sample.WebSheet.item("log", "code", getString(R.string.log_save), getString(R.string.log_save_detail)));
+        } catch (org.json.JSONException ignored) { } // the page without it
         org.wolfnative.sample.WebSheet.image(menu, org.wolfnative.sample.WebSheet.gameImage(this, dir));
         sheet.show(menu, action -> {
             if (!action.optBoolean("closed")) return;
@@ -837,6 +848,7 @@ public final class LibraryActivity extends Activity {
             else if ("reimport".equals(id)) reconvert(dir, false);
             else if ("plugins".equals(id)) showPlugins(dir);
             else if ("saves".equals(id)) pickSaves(dir);
+            else if ("log".equals(id)) saveLog(log, dir.getName());
             else if ("cover".equals(id)) {
                 coverFor = dir;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
@@ -889,7 +901,7 @@ public final class LibraryActivity extends Activity {
 
     /** Converts an imported game's data again in the background (GameConvert); `play` opens it when done. */
     private void reconvert(File dir, boolean play) {
-        if (GameImport.busy() || !GameConvert.start(dir, play, convertListener)) { toast(R.string.convert_busy); return; }
+        if (GameImport.busy() || !GameConvert.start(this, dir, play, convertListener)) { toast(R.string.convert_busy); return; }
         convertListener.converting(dir);
     }
 

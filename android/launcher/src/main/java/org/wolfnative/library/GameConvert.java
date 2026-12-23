@@ -40,15 +40,16 @@ final class GameConvert {
     }
 
     /** False when a conversion is already running. */
-    static synchronized boolean start(File game, boolean play, Listener l) {
+    static synchronized boolean start(android.content.Context c, File game, boolean play, Listener l) {
         if (running != null) return false;
         listener = l;
         running = game;
-        new Thread(() -> run(game, play), "wolfrium-reconvert").start();
+        android.content.Context app = c.getApplicationContext();
+        new Thread(() -> run(app, game, play), "wolfrium-reconvert").start();
         return true;
     }
 
-    private static void run(File game, boolean play) {
+    private static void run(android.content.Context c, File game, boolean play) {
         try {
             JSONObject config = WolfImporter.reconvert(game);
             JSONObject info = GameFiles.readInfo(game); // read now, not before the conversion
@@ -59,6 +60,7 @@ final class GameConvert {
             finish(l -> l.done(game, play));
         } catch (Throwable e) { // an OutOfMemoryError must not close the app
             android.util.Log.e("Wolfrium", "Reconvert", e);
+            org.wolfnative.sample.GameLog.failure(c, "Import again: " + game.getName(), e);
             String message = e.getClass().getSimpleName() + ": " + e.getMessage();
             finish(l -> l.failed(message));
         }
