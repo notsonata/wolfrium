@@ -64,11 +64,14 @@ public final class GameFonts {
         }
     }
 
-    void add(File file, String path, boolean shared) {
+    void add(File file, String path, boolean shared) { add(file, path, shared, shared ? 1 : 0); }
+
+    /** priority: the lowest is used first; negative for the fonts of plugins (PluginOverlay.rank). */
+    void add(File file, String path, boolean shared, int priority) {
         if (!isFont(path)) return;
         try {
             for (WolfConverter.FontFace face : WolfConverter.fontFaces(file == null ? readAsset(path) : map(file))) {
-                Entry entry = new Entry(file, path, face, shared ? 1 : 0);
+                Entry entry = new Entry(file, path, face, priority);
                 Set<String> keys = new HashSet<>();
                 for (String name : face.names) keys.add(key(name));
                 for (String name : face.postscript) keys.add(key(name));
@@ -76,10 +79,10 @@ public final class GameFonts {
                 if (!shared) {
                     String name = new File(path).getName();
                     String stem = key(name.substring(0, name.length()-4));
-                    if (!keys.contains(stem)) byName.computeIfAbsent(stem, ignored -> new ArrayList<>()).add(new Entry(file,path,face,2));
+                    if (!keys.contains(stem)) byName.computeIfAbsent(stem, ignored -> new ArrayList<>()).add(new Entry(file,path,face,priority < 0 ? priority : 2));
                 }
             }
-        } catch (IOException | RuntimeException e) { log.accept("Fuente ilegible: " + path); }
+        } catch (IOException | RuntimeException e) { log.accept(AppLanguage.tr("Fuente ilegible: ", "Unreadable font: ") + path); }
     }
 
     List<Entry> matches(String name) {
@@ -97,7 +100,7 @@ public final class GameFonts {
                 Typeface.Builder b = entry.file == null ? new Typeface.Builder(assets,entry.path) : new Typeface.Builder(entry.file);
                 Typeface face = b.setTtcIndex(entry.index).build();
                 if (face != null) { loaded.put(k,face); return face; }
-            } catch (RuntimeException e) { log.accept("Fuente no cargable: " + entry.path); }
+            } catch (RuntimeException e) { log.accept(AppLanguage.tr("Fuente no cargable: ", "Font could not be loaded: ") + entry.path); }
         }
         Typeface system = Typeface.create(name, Typeface.NORMAL);
         if (!Typeface.DEFAULT.equals(system)) return system;
@@ -131,7 +134,7 @@ public final class GameFonts {
         }
     }
 
-    void resolve(File game, Collection<String> inventory, File shared, JSONArray names, Typeface[] result) {
+    void resolve(File game, Collection<String> inventory, File shared, JSONArray names, Typeface[] result, PluginOverlay plugins) {
         if (names == null) return;
         try {
             File dir = game == null ? null : new File(game,"json/fonts");
@@ -140,11 +143,15 @@ public final class GameFonts {
                 Arrays.sort(files);
                 for (String name : files) add(dir == null ? null : new File(dir,name), "fonts/"+name,false);
             }
-        } catch (IOException e) { log.accept("No se pudo leer fonts/"); }
+        } catch (IOException e) { log.accept(AppLanguage.tr("No se pudo leer fonts/", "Could not read fonts/")); }
         List<String> paths = new ArrayList<>();
         for (String path : inventory) if (path.startsWith("Data/") && isFont(path)) paths.add(path);
         Collections.sort(paths);
-        for (String path : paths) add(game == null ? null : new File(game,path),path,false);
+        for (String path : paths) {
+            File plugin = plugins == null ? null : plugins.file(path);
+            if (plugin != null) add(plugin,path,false,plugins.rank(path));
+            else add(game == null ? null : new File(game,path),path,false);
+        }
         File[] additional = shared.listFiles();
         if (additional != null) {
             Arrays.sort(additional);
@@ -156,9 +163,46 @@ public final class GameFonts {
             result[i] = find(name);
             if (result[i] == null) {
                 result[i] = substitute(name);
-                log.accept("Fuente sustituida: " + name);
+                log.accept(AppLanguage.tr("Fuente sustituida: ", "Font replaced: ") + name);
             }
         }
+    }
+
+    /** Fonts imported in the library's settings: file name to family name. */
+    static Map<String, String> imported(File dir) {
+        Map<String, String> fonts = new LinkedHashMap<>();
+        File[] files = dir.listFiles();
+        if (files == null) return fonts;
+        Arrays.sort(files);
+        for (File file : files) {
+            if (!isFont(file.getName())) continue;
+            try {
+                for (WolfConverter.FontFace face : WolfConverter.fontFaces(map(file))) {
+                    Iterator<String> names = face.names.iterator();
+                    fonts.put(file.getName(), names.hasNext() ? names.next() : file.getName().substring(0, 8));
+                    break;
+                }
+            } catch (IOException | RuntimeException ignored) {} // unreadable: not offered
+        }
+        return fonts;
+    }
+
+    /**
+     * The player's font setting: "builtin" (the font bundled with the app) or an imported font's file name. Null keeps
+     * the game's fonts ("game", or a font that is gone).
+     */
+    static Typeface choice(AssetManager assets, File dir, String value) {
+        if ("game".equals(value)) return null;
+        if ("builtin".equals(value)) {
+            // The substitute font for missing fonts where the APK carries it, else Wolfrium's own.
+            try { return new Typeface.Builder(assets, "lab/font.ttf").setFontVariationSettings("'wght' 400").build(); }
+            catch (RuntimeException ignored) {}
+            try { return Typeface.createFromAsset(assets, "wolfrium/Inter-Regular.ttf"); }
+            catch (RuntimeException e) { return null; }
+        }
+        File file = new File(dir, value);
+        if (!file.isFile()) return null;
+        try { return new Typeface.Builder(file).build(); } catch (RuntimeException e) { return null; }
     }
 
     /** Copy a user-selected font, validate it before publishing, and deduplicate by content. */

@@ -17,6 +17,7 @@ import java.util.TreeMap;
  * 0x10000 relative; 0x100000 separate width/height zoom; 0x1000000 range. Layout inferred from Sample 3.6 and WOLF 2 data.
  */
 final class Pictures {
+    private static String T(String es, String en) { return AppLanguage.tr(es, en); }
     static final int SAME = -1000000;
     static boolean DEBUG = false;
     static final int X = 0, Y = 1, ZW = 2, ZH = 3, OP = 4, ANG = 5;
@@ -30,6 +31,8 @@ final class Pictures {
         int baseFont();
         int textPadding();
         int lineSpacing();
+        /** The text of a string picture: variables expanded (plugins may replace it). */
+        default String string(String raw, Memory m, Memory.Ctx c) { return m.expand(raw, c); }
         /** System variable 11, sampled once by Show. */
         int textSpeed();
         /** Last touch position in game pixels, or null. */
@@ -135,6 +138,7 @@ final class Pictures {
         float pulseScaleX(long frame) { return WolfEffects.pulse(pulseX, pulseInterval, pulseRest, frame - pulseStart + 1); }
         float pulseScaleY(long frame) { return WolfEffects.pulse(pulseY, pulseInterval, pulseRest, frame - pulseStart + 1); }
         WolfText.Layout layout;
+        int layoutRevision;
         // Empty replacement can inherit the reported size without retaining any visible glyphs.
         float priorWidth, priorHeight;
         long textStart;
@@ -306,7 +310,7 @@ final class Pictures {
             }
             return;
         }
-        if (mode != 0 && mode != 1) { env.approximate(150, "Acción de imagen " + mode); return; }
+        if (mode != 0 && mode != 1) { env.approximate(150, T("Acción de imagen ", "Picture action ") + mode); return; }
         int last = range ? val(a, 14, first, m, c) : first;
         if (Interpreter.TRACE != null && mode == 1) Interpreter.TRACE.accept("PICMOVE " + first + (last != first ? "-" + last : "") + " time " + time + " args " + a);
         if (mode == 1 && compat.pictureEffects37 && a.length() > 13) {
@@ -349,7 +353,7 @@ final class Pictures {
         p.start += delay; p.end += delay;
         p.dying = false;
         if (mode == 0) {
-            String text = type == 2 ? m.expand(s.optString(0, ""), c) : null;
+            String text = type == 2 ? env.string(s.optString(0, ""), m, c) : null;
             if (type == 2 && text.isEmpty() && p.type == 2 && compat.legacyPictures) {
                 float[] previous = size(p, null);
                 p.priorWidth = previous[0]; p.priorHeight = previous[1];
@@ -373,7 +377,7 @@ final class Pictures {
                 p.textFont = env.baseFont();
             }
             if (Interpreter.TRACE != null) Interpreter.TRACE.accept("PIC " + n + " type " + type + " blend " + blend + " " + p.source.replace((char) 10, '|'));
-            if (p.source.startsWith("<") && !(type == 3 || type == 4) && type != 2) env.approximate(150, "Imagen especial " + p.source);
+            if (p.source.startsWith("<") && !(type == 3 || type == 4) && type != 2) env.approximate(150, T("Imagen especial ", "Special picture ") + p.source);
         }
         // The anchor is a Show option only (manual: Display Type); moves keep it.
         if (anchor <= 4 && mode == 0) p.anchor = anchor;
@@ -456,7 +460,7 @@ final class Pictures {
             return;
         }
         boolean supported = effect <= 10;
-        if ((f & ~0xF0) != 0 || !supported) { env.approximate(290, "Efecto de imagen " + effect + " (0x" + Integer.toHexString(f) + ")"); return; }
+        if ((f & ~0xF0) != 0 || !supported) { env.approximate(290, T("Efecto de imagen ", "Picture effect ") + effect + " (0x" + Integer.toHexString(f) + ")"); return; }
         for (Pic p : map.subMap(Math.min(first, last), true, Math.max(first, last), true).values()) {
             if (effect >= 8) { p.animFrom = p1; p.animTo = p2; p.animInterval = Math.max(1, time); p.animStart = frame; p.animMode = effect; }
             else if (effect == 5 || effect == 6) {
@@ -518,10 +522,17 @@ final class Pictures {
         return b == null ? new float[]{0, 0} : new float[]{b.getWidth() / (float) p.divX, b.getHeight() / (float) p.divY};
     }
 
-    /** String picture layout (same text engine as Show Message), cached until the text changes. */
+    private int textRevision;
+    /** The player's text settings changed: every string picture is laid out again when next needed. */
+    void invalidateText() { textRevision++; }
+
+    /** String picture layout (same text engine as Show Message), cached until the text or the text settings change. */
     WolfText.Layout layout(Pic p) {
-        if (p.layout == null) p.layout = WolfText.layout(p.source, env.textPaint(), env.text(),
-                p.textFont > 0 ? p.textFont : env.baseFont(), env.textPadding(), env.lineSpacing(), 0, compat);
+        if (p.layout == null || p.layoutRevision != textRevision) {
+            p.layout = WolfText.layout(p.source, env.textPaint(), env.text(),
+                    p.textFont > 0 ? p.textFont : env.baseFont(), env.textPadding(), env.lineSpacing(), 0, compat);
+            p.layoutRevision = textRevision;
+        }
         return p.layout;
     }
 
@@ -804,7 +815,7 @@ final class Pictures {
             case 12: return queryValue(p, ZH, frame);
             default:
                 if (item >= 13 && item <= 20) return p.type == 2 ? -1 : 0;
-                env.approximate(124, "Información de imagen " + item); return 0;
+                env.approximate(124, T("Información de imagen ", "Picture information ") + item); return 0;
         }
     }
 
@@ -936,7 +947,7 @@ final class Pictures {
                 p.setShader(spec.startsWith("<GRADX") ? new LinearGradient(0, 0, w, 0, c0, c1, Shader.TileMode.CLAMP) : new LinearGradient(0, 0, 0, h, c0, c1, Shader.TileMode.CLAMP));
                 c.drawRect(0, 0, w, h, p);
             }
-        } else env.approximate(150, "Forma especial " + spec);
+        } else env.approximate(150, T("Forma especial ", "Special shape ") + spec);
     }
 
     static int shapeLevel(char digit) { int d = Math.max(0, digit - '0'); return Math.min(255, d * 29); }

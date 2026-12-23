@@ -52,7 +52,17 @@ final class WolfText {
         Bitmap image(String path);
         /** Game.dat sub font n (1-3) as shipped with the game, or null (keep the current font). */
         default Typeface font(int n) { return null; }
+        // The player's text settings (GameSettings); these defaults change nothing.
+        /** Factor on every text size. */
+        default float textScale() { return 1; }
+        /** Extra game pixels after each character and between lines. */
+        default int letterSpacing() { return 0; }
+        default int lineAdjust() { return 0; }
+        /** 1: shadow on all text without an edge, -1: none, 0: as the caller asks. */
+        default int textShadow() { return 0; }
     }
+
+    private static float scaled(float size, float scale) { return scale == 1 ? size : Math.round(size * scale); }
 
     /**
      * Extra advance of edged (\E) glyphs: the 1 px outline on each side takes room on the PC player. Yukino's posting
@@ -86,6 +96,8 @@ final class WolfText {
         float unit = pictures != null && pictures.smallScreen ? 0.5f : 1f;
         Typeface base = paint.getTypeface(), face = null;
         float size = Math.max(1, baseSize), top = 0, yShift = 0, lineHeight = -1;
+        float textScale = env.textScale();
+        int letter = env.letterSpacing(), lineAdjust = env.lineAdjust();
         int color = 0, spacing = 0, edgeColor = -1, edgeSize = 0, shadowColor = -1, rubyColor = -1;
         boolean edge = false;
         List<List<Step>> lines = new ArrayList<>();
@@ -93,6 +105,10 @@ final class WolfText {
         List<Integer> lineAligns = new ArrayList<>();
         List<Float> refs = new ArrayList<>();
         float refX = -1;
+        // <L>/<C>/<R> align all the text that FOLLOWS (manual, Special Characters); a line break ends only \mx and \ax.
+        // The official sample's staff roll is one string with a single <C>, and the 1.31 base system right-aligns a whole
+        // price column with a leading <R>. Reset per line, the prices of a row went back to x 0, over the names.
+        int align = 0;
         // A line break at the very end adds no line (measured in Yukino's Game.exe, font 29:
         // "text\n" is 29 px high like "text", while "A\nB" is 64 and "A\n\nB" 99). Yukino's infomessage window sizes
         // itself from '\cself[5]\n\cself[6]' with an empty second line, so it used to be one line too tall.
@@ -106,7 +122,6 @@ final class WolfText {
             // Line box = largest font actually drawn on the line; a leading \f[n] smaller than the base font shrinks it
             // (string pictures anchor the glyph tops at their y, which the base systems use to place their cursor bar).
             float x = 0, right = 0, maxSize = 0, forcedMax = 0;
-            int align = 0;
             int i = 0;
             while (i < line.length()) {
                 right = Math.max(right, x);
@@ -168,11 +183,12 @@ final class WolfText {
                                 Step s = new Step(GLYPH);
                                 s.text = comma >= 0 ? arg.substring(0, comma) : arg;
                                 s.ruby = comma >= 0 ? arg.substring(comma + 1) : null;
-                                maxSize = Math.max(maxSize, size);
-                                s.x = x; s.size = size; s.color = color; s.edge = edge; s.face = face;
+                                float drawn = scaled(size, textScale);
+                                maxSize = Math.max(maxSize, drawn);
+                                s.x = x; s.size = drawn; s.color = color; s.edge = edge; s.face = face;
                                 style(s, edgeColor, edgeSize, shadowColor, rubyColor);
-                                s.width = measure(paint, s.text, size, unit);
-                                x += s.width - padding - spacing + (edge ? advance(edgeSize, unit) : 0);
+                                s.width = measure(paint, s.text, drawn, unit);
+                                x += s.width - padding - spacing + letter + (edge ? advance(edgeSize, unit) : 0);
                                 glyphs.add(s); out.steps.add(s);
                                 break;
                             }
@@ -197,26 +213,27 @@ final class WolfText {
                         case '<': { Step s = new Step(INSTANT_OFF); out.steps.add(s); glyphs.add(s); continue; }
                         default: continue;
                     }
-                    addGlyph(out, glyphs, String.valueOf(ch), paint, size, color, edge, face, unit);
+                    addGlyph(out, glyphs, String.valueOf(ch), paint, scaled(size, textScale), color, edge, face, unit);
                     Step g = glyphs.get(glyphs.size() - 1); style(g, edgeColor, edgeSize, shadowColor, rubyColor);
-                    g.x = x; x += g.width - padding - spacing + (edge ? advance(edgeSize, unit) : 0);
-                    maxSize = Math.max(maxSize, size);
+                    g.x = x; x += g.width - padding - spacing + letter + (edge ? advance(edgeSize, unit) : 0);
+                    maxSize = Math.max(maxSize, g.size);
                     continue;
                 }
                 int cp = line.codePointAt(i), len = Character.charCount(cp);
-                addGlyph(out, glyphs, line.substring(i, i + len), paint, size, color, edge, face, unit);
+                addGlyph(out, glyphs, line.substring(i, i + len), paint, scaled(size, textScale), color, edge, face, unit);
                 Step g = glyphs.get(glyphs.size() - 1); style(g, edgeColor, edgeSize, shadowColor, rubyColor);
-                g.x = x; x += g.width - padding - spacing + (edge ? advance(edgeSize, unit) : 0);
-                maxSize = Math.max(maxSize, size);
+                g.x = x; x += g.width - padding - spacing + letter + (edge ? advance(edgeSize, unit) : 0);
+                maxSize = Math.max(maxSize, g.size);
                 i += len;
             }
-            float boxSize = forcedMax > 0 ? forcedMax : maxSize > 0 ? maxSize : size;
+            float boxSize = forcedMax > 0 ? scaled(forcedMax, textScale) : maxSize > 0 ? maxSize : scaled(size, textScale);
             right = Math.max(right, x);
             if (pictures != null && pictures.includeLastGlyph && !glyphs.isEmpty())
                 right += padding + Math.max(0, spacing);
             lines.add(glyphs); lineWidths.add(right); lineAligns.add(align); refs.add(refX);
             float gap = lineHeight >= 0 ? lineHeight : lineSpacing;
             if (pictures == null) {
+                gap += lineAdjust;
                 for (Step s : glyphs) s.baseline = top + yShift + boxSize;
                 out.height = Math.max(out.height, top + yShift + boxSize);
             } else {
@@ -236,7 +253,7 @@ final class WolfText {
                     float height = (int)(pictures.trailingPosition ? top : end) + boxSize;
                     out.height = Math.max(0, height);
                 }
-                gap = pictures.pictureGap((int)gap);
+                gap = pictures.pictureGap((int)gap) + lineAdjust;
                 if ((trailingAbsolute && pictures.dropTrailingGap) || (!visible && !line.isEmpty())) gap = 0;
             }
             // \space[n] replaces the gap between lines ("linebreak height", manual p.135), not the whole advance:
@@ -248,9 +265,9 @@ final class WolfText {
         for (float w : lineWidths) widest = Math.max(widest, w);
         float ref = alignWidth > 0 ? alignWidth : widest;
         for (int l = 0; l < lines.size(); l++) {
-            int align = lineAligns.get(l);
-            if (align == 0) continue;
-            float r = refs.get(l) >= 0 ? refs.get(l) : ref, shift = align == 2 ? r - lineWidths.get(l) : (r - lineWidths.get(l)) / 2;
+            int lineAlign = lineAligns.get(l);
+            if (lineAlign == 0) continue;
+            float r = refs.get(l) >= 0 ? refs.get(l) : ref, shift = lineAlign == 2 ? r - lineWidths.get(l) : (r - lineWidths.get(l)) / 2;
             for (Step s : lines.get(l)) s.x += shift;
         }
         out.width = Math.max(widest, alignWidth);
@@ -284,7 +301,8 @@ final class WolfText {
         glyphs.add(s); out.steps.add(s);
     }
 
-    private static int parse(String s) { try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return 0; } }
+    /** Code argument, read as C atoi like the variable codes: "\ax[120-0]" is 120. */
+    private static int parse(String s) { try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return Memory.atoi(s); } }
 
     // Exclusive bottom of capital H from the line origin, sizes 8..48 in the PC
     // MS Gothic message raster. Keep images, subfonts and text pictures independent.
@@ -312,6 +330,7 @@ final class WolfText {
     }
 
     private static void drawSteps(Canvas c, Layout layout, int count, float ox, float oy, Paint paint, Env env, int alpha, Typeface base, boolean shadow) {
+        if (env.textShadow() != 0) shadow = env.textShadow() > 0;
         int drawn = 0;
         for (Step s : layout.steps) {
             if (s.kind != GLYPH) continue;

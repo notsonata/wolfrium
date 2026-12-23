@@ -55,7 +55,7 @@ final class EventScheduler {
             if (halted.contains(id)) continue;
             Interpreter in = running.get(id);
             if (in == null) {
-                in = new Interpreter(host, "Común paralelo " + id + " " + ce.optString("name"), true,
+                in = new Interpreter(host, AppLanguage.tr("Común paralelo ", "Parallel common ") + id + " " + ce.optString("name"), true,
                         ce.getJSONArray("commands"), new Memory.Ctx(mapId, -1, id));
                 running.put(id, in);
             }

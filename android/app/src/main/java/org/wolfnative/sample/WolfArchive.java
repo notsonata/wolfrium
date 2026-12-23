@@ -29,13 +29,24 @@ final class WolfArchive {
         UnsupportedArchive(String m) { super(m); }
     }
 
+    /** One file inside the archive does not fit in a Java array. */
+    private static final class TooLarge extends IOException {
+        TooLarge() { super(AppLanguage.tr("Un archivo de más de 2 GB dentro del .wolf no es compatible", "A file over 2 GB inside the .wolf archive is not supported")); }
+    }
+
+    /** A stored size as an array length. */
+    private static int entrySize(long size) throws TooLarge {
+        if (size < 0 || size > Integer.MAX_VALUE - 16) throw new TooLarge();
+        return (int) size;
+    }
+
     private static final int ATTR_DIRECTORY = 0x10;
 
     /** Windows code page 932 ("windows-31j"; the JDK also calls it MS932). */
     static final Charset CP932 = cp932();
     static Charset cp932() {
         for (String n : new String[]{"windows-31j", "MS932", "Shift_JIS"}) if (Charset.isSupported(n)) return Charset.forName(n);
-        throw new IllegalStateException("Sin juego de caracteres Shift-JIS");
+        throw new IllegalStateException(AppLanguage.tr("Sin juego de caracteres Shift-JIS", "No Shift-JIS character set"));
     }
 
     /** UberWolf DEFAULT_CRYPT_MODES (WolfDec.cpp): name, archive format, crypt version (DARC_HEAD Flags >> 16), key. */
@@ -100,7 +111,7 @@ final class WolfArchive {
      * WolfProCrypt.KEY_NAMES), or null. Pro archives (crypt versions 1000 and 1010+) need it.
      */
     static void read(Src archive, Sink sink, byte[] proKeyFile) throws IOException {
-        IOException last = null;
+        IOException last = null, tooLarge = null;
         int[] produced = {0};
         Sink out = e -> { produced[0]++; sink.add(e); };
         byte[] start = slice(archive, 0, (int) Math.min(64, archive.length()));
@@ -108,9 +119,11 @@ final class WolfArchive {
         int cryptVersion = -1;
         if (start.length >= 64 && start[0] == 'D' && start[1] == 'X' && start[2] == 8 && start[3] == 0) {
             cryptVersion = le(start).getInt(44) >>> 16;
-            if (cryptVersion == 0xC8 || cryptVersion == 0x64) throw new UnsupportedArchive("Cifrado ChaCha20 de WOLF RPG (versión " + cryptVersion + "): todavía no compatible");
+            if (cryptVersion == 0xC8 || cryptVersion == 0x64) throw new UnsupportedArchive(AppLanguage.tr("Cifrado ChaCha20 de WOLF RPG (versión " + cryptVersion + "): todavía no compatible",
+                    "WOLF RPG ChaCha20 encryption (version " + cryptVersion + "): not supported yet"));
             if (cryptVersion >= 1000) {
-                if (proKeyFile == null) throw new UnsupportedArchive("Archivo de WOLF RPG Pro (versión de cifrado " + cryptVersion + ") sin su archivo de clave (Game.wolf)");
+                if (proKeyFile == null) throw new UnsupportedArchive(AppLanguage.tr("Archivo de WOLF RPG Pro (versión de cifrado " + cryptVersion + ") sin su archivo de clave (Game.wolf)",
+                    "WOLF RPG Pro archive (crypt version " + cryptVersion + ") without its key file (Game.wolf)"));
                 byte[] key = WolfProCrypt.archiveKey(proKeyFile);
                 if (cryptVersion < 1010) { readVer8(archive, key, null, out); return; }
                 Src decoded = new WolfProCrypt.Decoded(archive, start, key, cryptVersion);
@@ -123,7 +136,8 @@ final class WolfArchive {
                     readVer8(decoded, (byte[]) mode[3], decoded.readKey, out);
                     return;
                 }
-                throw new UnsupportedArchive("Cifrado de WOLF RPG 3.31 o posterior (versión " + cryptVersion + "): clave desconocida");
+                throw new UnsupportedArchive(AppLanguage.tr("Cifrado de WOLF RPG 3.31 o posterior (versión " + cryptVersion + "): clave desconocida",
+                    "WOLF RPG 3.31 or later encryption (version " + cryptVersion + "): unknown key"));
             }
         }
         for (Object[] mode : MODES) {
@@ -139,9 +153,11 @@ final class WolfArchive {
             } catch (IOException | RuntimeException e) {
                 last = e instanceof IOException ? (IOException) e : new IOException(e);
                 if (produced[0] > 0) throw last;
+                if (e instanceof TooLarge) tooLarge = last; // a later key may still be the right one
             }
         }
-        throw new UnsupportedArchive("Formato de archivo .wolf no reconocido" + (last == null ? "" : ": " + last.getMessage()));
+        if (tooLarge != null) last = tooLarge;
+        throw new UnsupportedArchive(AppLanguage.tr("Formato de archivo .wolf no reconocido", "Unrecognised .wolf archive format") + (last == null ? "" : ": " + last.getMessage()));
     }
 
     // ------------------------------------------------------------------ format 6 (WOLF 2.20)
@@ -187,10 +203,10 @@ final class WolfArchive {
         keyConv(head, 0, head.length, 0, key);
         ByteBuffer h = le(head);
         int magic = h.getShort(0) & 0xffff, version = h.getShort(2) & 0xffff;
-        if (magic != ('D' | 'X' << 8) || version != 6) throw new IOException("cabecera ver6 no válida");
+        if (magic != ('D' | 'X' << 8) || version != 6) throw new IOException(AppLanguage.tr("cabecera ver6 no válida", "invalid ver6 header"));
         long headSize = h.getInt(4) & 0xffffffffL, dataStart = h.getLong(8), nameTable = h.getLong(16), fileTable = h.getLong(24), dirTable = h.getLong(32), codePage = h.getLong(40);
-        if (nameTable < 0 || nameTable + headSize > arc.length() || fileTable > headSize || dirTable > headSize) throw new IOException("tablas ver6 fuera del archivo");
-        byte[] table = slice(arc, (int) nameTable, (int) headSize);
+        if (nameTable < 0 || nameTable + headSize > arc.length() || fileTable > headSize || dirTable > headSize) throw new IOException(AppLanguage.tr("tablas ver6 fuera del archivo", "ver6 tables outside the file"));
+        byte[] table = slice(arc, nameTable, entrySize(headSize));
         keyConv(table, 0, table.length, 0, key);
         Charset cs = charset(codePage);
         dir6(arc, table, (int) fileTable, (int) dirTable, 0, "", dataStart, key, cs, out, 0);
@@ -199,7 +215,7 @@ final class WolfArchive {
     /** DXArchive_VER6::DirectoryDecode. DARC_DIRECTORY: 4 x u64; DARC_FILEHEAD: 8 x u64 (64 bytes). */
     private static void dir6(Src arc, byte[] t, int fileTable, int dirTable, int dirAddress, String prefix, long dataStart,
                              byte[] key, Charset cs, Sink out, int depth) throws IOException {
-        if (depth > 64) throw new IOException("directorios demasiado anidados");
+        if (depth > 64) throw new IOException(AppLanguage.tr("directorios demasiado anidados", "folders nested too deeply"));
         ByteBuffer b = le(t);
         int d = dirTable + dirAddress;
         long fileCount = b.getLong(d + 16), fileHeads = b.getLong(d + 24);
@@ -218,13 +234,13 @@ final class WolfArchive {
     /** File data: XOR starting at key position = file size (DirectoryDecode passes File->DataSize), then LZ if packed. */
     private static byte[] fileData(Src arc, long start, long size, long packed, byte[] key) throws IOException {
         if (size == 0) return new byte[0];
-        if (size > Integer.MAX_VALUE - 16) throw new IOException("archivo demasiado grande");
+        int length = entrySize(size);
         if (packed != -1L) {
-            byte[] src = slice(arc, (int) start, (int) packed);
+            byte[] src = slice(arc, start, entrySize(packed));
             keyConv(src, 0, src.length, size, key);
-            return decodeLz(src, (int) size);
+            return decodeLz(src, length);
         }
-        byte[] data = slice(arc, (int) start, (int) size);
+        byte[] data = slice(arc, start, length);
         keyConv(data, 0, data.length, size, key);
         return data;
     }
@@ -233,7 +249,7 @@ final class WolfArchive {
     static byte[] decodeLz(byte[] src, int expected) throws IOException {
         ByteBuffer s = le(src);
         int destSize = s.getInt(0), srcSize = s.getInt(4) - 9, keycode = src[8] & 0xff;
-        if (destSize != expected || srcSize < 0 || srcSize + 9 > src.length) throw new IOException("datos comprimidos no válidos");
+        if (destSize != expected || srcSize < 0 || srcSize + 9 > src.length) throw new IOException(AppLanguage.tr("datos comprimidos no válidos", "invalid compressed data"));
         byte[] dst = new byte[destSize];
         int sp = 9, dp = 0;
         while (srcSize > 0) {
@@ -251,14 +267,14 @@ final class WolfArchive {
                 case 0: index = src[sp] & 0xff; sp++; srcSize--; break;
                 case 1: index = (src[sp] & 0xff) | (src[sp + 1] & 0xff) << 8; sp += 2; srcSize -= 2; break;
                 case 2: index = (src[sp] & 0xff) | (src[sp + 1] & 0xff) << 8 | (src[sp + 2] & 0xff) << 16; sp += 3; srcSize -= 3; break;
-                default: throw new IOException("código LZ no válido");
+                default: throw new IOException(AppLanguage.tr("código LZ no válido", "invalid LZ code"));
             }
             index++;
-            if (index > dp || dp + conbo > destSize) throw new IOException("referencia LZ fuera de rango");
+            if (index > dp || dp + conbo > destSize) throw new IOException(AppLanguage.tr("referencia LZ fuera de rango", "LZ reference out of range"));
             // Overlapping copy byte by byte equals DxLib's doubling memcpy.
             for (int k = 0; k < conbo; k++, dp++) dst[dp] = dst[dp - index];
         }
-        if (dp != destSize) throw new IOException("tamaño descomprimido distinto");
+        if (dp != destSize) throw new IOException(AppLanguage.tr("tamaño descomprimido distinto", "unpacked size does not match"));
         return dst;
     }
 
@@ -278,15 +294,15 @@ final class WolfArchive {
             java.util.Arrays.fill(key, (byte) 0xff);
             head = slice(arc, 0, 28);
             keyConv(head, 0, head.length, 0, key);
-            if (head[0] != 'D' || head[1] != 'X') throw new IOException("cabecera ver5 no válida");
+            if (head[0] != 'D' || head[1] != 'X') throw new IOException(AppLanguage.tr("cabecera ver5 no válida", "invalid ver5 header"));
         }
         ByteBuffer h = le(head);
         int version = h.getShort(2) & 0xffff;
-        if (version > 5 || version < 1) throw new IOException("versión ver5 no válida: " + version);
+        if (version > 5 || version < 1) throw new IOException(AppLanguage.tr("versión ver5 no válida: ", "invalid ver5 version: ") + version);
         long headSize = h.getInt(4) & 0xffffffffL, dataStart = h.getInt(8) & 0xffffffffL, nameTable = h.getInt(12) & 0xffffffffL,
              fileTable = h.getInt(16) & 0xffffffffL, dirTable = h.getInt(20) & 0xffffffffL, codePage = version >= 4 ? h.getInt(24) & 0xffffffffL : 932;
-        if (nameTable + headSize > arc.length() || fileTable > headSize || dirTable > headSize) throw new IOException("tablas ver5 fuera del archivo");
-        byte[] table = slice(arc, (int) nameTable, (int) headSize);
+        if (nameTable + headSize > arc.length() || fileTable > headSize || dirTable > headSize) throw new IOException(AppLanguage.tr("tablas ver5 fuera del archivo", "ver5 tables outside the file"));
+        byte[] table = slice(arc, nameTable, entrySize(headSize));
         keyConv(table, 0, table.length, version >= 5 ? 0 : nameTable, key);
         dir5(arc, table, (int) fileTable, (int) dirTable, 0, "", dataStart, version, key, charset(codePage), out, 0);
     }
@@ -294,7 +310,7 @@ final class WolfArchive {
     /** DXArchive_VER5::DirectoryDecode. DARC_DIRECTORY_VER5: 4 x u32; DARC_FILEHEAD_VER5: 44 bytes (40 before version 2). */
     private static void dir5(Src arc, byte[] t, int fileTable, int dirTable, int dirAddress, String prefix, long dataStart, int version,
                              byte[] key, Charset cs, Sink out, int depth) throws IOException {
-        if (depth > 64) throw new IOException("directorios demasiado anidados");
+        if (depth > 64) throw new IOException(AppLanguage.tr("directorios demasiado anidados", "folders nested too deeply"));
         ByteBuffer b = le(t);
         int d = dirTable + dirAddress, headSize = version >= 2 ? 44 : 40;
         long fileCount = b.getInt(d + 8) & 0xffffffffL, fileHeads = b.getInt(d + 12) & 0xffffffffL;
@@ -312,11 +328,11 @@ final class WolfArchive {
             if (size == 0) { out.add(new Entry(prefix + name, new byte[0])); continue; }
             long keyPos = version >= 5 ? size : start;
             if (packed != 0xffffffffL) {
-                byte[] src = slice(arc, (int) start, (int) packed);
+                byte[] src = slice(arc, start, entrySize(packed));
                 keyConv(src, 0, src.length, keyPos, key);
-                out.add(new Entry(prefix + name, decodeLz(src, (int) size)));
+                out.add(new Entry(prefix + name, decodeLz(src, entrySize(size))));
             } else {
-                byte[] data = slice(arc, (int) start, (int) size);
+                byte[] data = slice(arc, start, entrySize(size));
                 keyConv(data, 0, data.length, keyPos, key);
                 out.add(new Entry(prefix + name, data));
             }
@@ -362,13 +378,13 @@ final class WolfArchive {
         int keyBytes = Math.min(strlen(keyString), KEY_STRING_LENGTH);
         boolean useKey = (flags & FLAG_NO_KEY) == 0;
         byte[] key = useKey ? special != null ? special : keyCreate8(keyString, keyBytes) : null;
-        if (nameTable < 64 || nameTable > arc.length() || headSize > Integer.MAX_VALUE || fileTable > headSize || dirTable > headSize) throw new IOException("tablas ver8 fuera del archivo");
+        if (nameTable < 64 || nameTable > arc.length() || headSize > Integer.MAX_VALUE || fileTable > headSize || dirTable > headSize) throw new IOException(AppLanguage.tr("tablas ver8 fuera del archivo", "ver8 tables outside the file"));
         byte[] table;
         if ((flags & FLAG_NO_HEAD_PRESS) != 0) {
-            table = slice(arc, (int) nameTable, (int) headSize);
+            table = slice(arc, nameTable, (int) headSize);
             if (key != null) keyConv(table, 0, table.length, 0, key);
         } else {
-            byte[] huff = slice(arc, (int) nameTable, (int) (arc.length() - nameTable));
+            byte[] huff = slice(arc, nameTable, entrySize(arc.length() - nameTable));
             if (key != null) keyConv(huff, 0, huff.length, 0, key);
             table = decodeLz(huffmanDecode(huff, -1), (int) headSize);
         }
@@ -378,11 +394,11 @@ final class WolfArchive {
     /** DXArchive::DirectoryDecode. DARC_DIRECTORY: 4 x u64; DARC_FILEHEAD (version 8): 9 x u64 (72 bytes). */
     private static void dir8(Src arc, byte[] t, int fileTable, int dirTable, int dirAddress, String prefix, long dataStart, int huffKB,
                              byte[] keyString, int keyBytes, boolean useKey, byte[] special, Charset cs, Sink out, int depth) throws IOException {
-        if (depth > 64) throw new IOException("directorios demasiado anidados");
+        if (depth > 64) throw new IOException(AppLanguage.tr("directorios demasiado anidados", "folders nested too deeply"));
         ByteBuffer b = le(t);
         int d = dirTable + dirAddress;
         long fileCount = b.getLong(d + 16), fileHeads = b.getLong(d + 24);
-        if (fileCount < 0 || fileCount > t.length) throw new IOException("directorio ver8 no válido");
+        if (fileCount < 0 || fileCount > t.length) throw new IOException(AppLanguage.tr("directorio ver8 no válido", "invalid ver8 directory"));
         for (long i = 0; i < fileCount; i++) {
             int f = (int) (fileTable + fileHeads + i * 72);
             long nameAddress = b.getLong(f), attributes = b.getLong(f + 8), dataAddress = b.getLong(f + 40), size = b.getLong(f + 48),
@@ -432,12 +448,12 @@ final class WolfArchive {
      */
     private static byte[] fileData8(Src arc, long start, long size, long packed, long huffPacked, int huffKB, byte[] key) throws IOException {
         if (size == 0) return new byte[0];
-        if (size > Integer.MAX_VALUE - 16) throw new IOException("archivo demasiado grande");
+        int length = entrySize(size);
         if (huffPacked != -1L) {
-            long plainSize = packed != -1L ? packed : size; // size of the data before Huffman
+            long plainSize = entrySize(packed != -1L ? packed : size); // size of the data before Huffman
             int part = huffKB * 1024;
             boolean partial = huffKB != 0xff && plainSize > part * 2L;
-            byte[] huff = slice(arc, (int) start, (int) huffPacked);
+            byte[] huff = slice(arc, start, entrySize(huffPacked));
             if (key != null) keyConv(huff, 0, huff.length, size, key);
             byte[] plain = huffmanDecode(huff, partial ? part * 2 : (int) plainSize);
             if (partial) {
@@ -445,19 +461,19 @@ final class WolfArchive {
                 int middle = (int) plainSize - part * 2;
                 System.arraycopy(plain, 0, whole, 0, part);
                 System.arraycopy(plain, part, whole, (int) plainSize - part, part);
-                byte[] mid = slice(arc, (int) (start + huffPacked), middle);
+                byte[] mid = slice(arc, start + huffPacked, middle);
                 if (key != null) keyConv(mid, 0, middle, size + huffPacked, key);
                 System.arraycopy(mid, 0, whole, part, middle);
                 plain = whole;
             }
-            return packed != -1L ? decodeLz(plain, (int) size) : plain;
+            return packed != -1L ? decodeLz(plain, length) : plain;
         }
         if (packed != -1L) {
-            byte[] src = slice(arc, (int) start, (int) packed);
+            byte[] src = slice(arc, start, entrySize(packed));
             if (key != null) keyConv(src, 0, src.length, size, key);
-            return decodeLz(src, (int) size);
+            return decodeLz(src, length);
         }
-        byte[] data = slice(arc, (int) start, (int) size);
+        byte[] data = slice(arc, start, length);
         if (key != null) keyConv(data, 0, data.length, size, key);
         return data;
     }
@@ -492,7 +508,7 @@ final class WolfArchive {
             weight[i] = i == 0 ? v : (minus ? weight[i - 1] - v : weight[i - 1] + v) & 0xffff; // u16 arithmetic
         }
         int head = pos[0] + (pos[1] != 0 ? 1 : 0);
-        if (original > Integer.MAX_VALUE - 16 || expected >= 0 && original != expected) throw new IOException("tamaño Huffman no válido");
+        if (original > Integer.MAX_VALUE - 16 || expected >= 0 && original != expected) throw new IOException(AppLanguage.tr("tamaño Huffman no válido", "invalid Huffman size"));
         long[] w = new long[511];
         int[] parent = new int[511], child0 = new int[511], child1 = new int[511];
         java.util.Arrays.fill(parent, -1);
@@ -516,7 +532,7 @@ final class WolfArchive {
         for (int k = 0; k < out.length; k++) {
             int node = 510;
             while (node > 255) {
-                if (bp >= press.length) throw new IOException("datos Huffman truncados");
+                if (bp >= press.length) throw new IOException(AppLanguage.tr("datos Huffman truncados", "truncated Huffman data"));
                 int b = (press[bp] >> bit) & 1;
                 if (++bit == 8) { bit = 0; bp++; }
                 node = b == 0 ? child0[node] : child1[node];
@@ -530,7 +546,7 @@ final class WolfArchive {
     private static long bits(byte[] b, int[] pos, int n) throws IOException {
         long r = 0;
         for (int i = 0; i < n; i++) {
-            if (pos[0] >= b.length) throw new IOException("cabecera Huffman truncada");
+            if (pos[0] >= b.length) throw new IOException(AppLanguage.tr("cabecera Huffman truncada", "truncated Huffman header"));
             r |= (long) ((b[pos[0]] >> (7 - pos[1])) & 1) << (n - 1 - i);
             if (++pos[1] == 8) { pos[1] = 0; pos[0]++; }
         }
@@ -553,7 +569,7 @@ final class WolfArchive {
     }
 
     private static byte[] slice(Src a, long from, int length) throws IOException {
-        if (from < 0 || length < 0 || from + (long) length > a.length()) throw new IOException("lectura fuera del archivo");
+        if (from < 0 || length < 0 || from + (long) length > a.length()) throw new IOException(AppLanguage.tr("lectura fuera del archivo", "read outside the file"));
         byte[] b = new byte[length];
         a.read(from, b, 0, length);
         return b;

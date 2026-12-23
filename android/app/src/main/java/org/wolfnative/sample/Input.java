@@ -36,13 +36,18 @@ final class Input {
      *  reads the key again in the same frame (menus that loop back to Input Key without a wait). */
     private final long[] firedFrame = {-1, -1, -1, -1, -1, -1, -1, -1};
     long frame;
-    /** Touch "mouse": position in game pixels, click held/latched. */
+    /** Mouse (touch or real): position in game pixels, buttons held/latched (bits: 0 left, 1 right, 2 middle). */
     int mouseX, mouseY;
-    boolean mouseHeld, mouseLatched, mouseNow, mouseSeen, mouseBefore;
+    boolean mouseSeen;
+    private int mouseHeld, mouseLatched;
     private int mouseMask, previousMouseMask, autoMouseNext;
     private final int[] heldFrames = new int[3];
 
-    /** 123 mouse modes as measured. A touch supplies the left button. */
+    /** A click shorter than a frame still counts once. */
+    void mousePress(int button) { mouseHeld |= 1 << button; mouseLatched |= 1 << button; }
+    void mouseRelease(int button) { mouseHeld &= ~(1 << button); }
+
+    /** 123 mouse modes as measured: buttons 20 left, 21 right, 22 middle. */
     int readMouse(int flags) {
         int mode = flags >>> 16, selected = (flags >>> 4) & 7;
         int active = mode == 2 ? mouseMask & ~previousMouseMask
@@ -52,8 +57,8 @@ final class Input {
         return mode == 4 ? heldFrames[button] : 20 + button;
     }
 
-    /** 124 "Other" 7 (left button, 2.22 FUN_00458580): 2 pressed this frame, 1 held, 0 up. */
-    int mouseButton() { return !mouseNow ? 0 : mouseBefore ? 1 : 2; }
+    /** 124 "Other" 7-9 (left, right, middle button, 2.22 FUN_00458580): 2 pressed this frame, 1 held, 0 up. */
+    int mouseButton(int button) { return (mouseMask >> button & 1) == 0 ? 0 : (previousMouseMask >> button & 1) != 0 ? 1 : 2; }
 
     /** Basic bits whose current press was taken by an engine window (choice/message); hidden until released. */
     int consumed;
@@ -61,6 +66,18 @@ final class Input {
     void press(int bit) { held |= bit; latched |= bit; }
     void release(int bit) { held &= ~bit; }
     void consume(int bit) { consumed |= bit; latched &= ~bit; }
+
+    /**
+     * Another game starts (title, load): what 126 disabled works again, and presses or automatic keys (125) not read yet
+     * are dropped. Keys physically held stay known as held, so they do not count as a new press.
+     */
+    void reset() {
+        java.util.Arrays.fill(basicState, 0);
+        keyboardOff = mouseOff = padOff = false;
+        keysOff.clear();
+        autoNext = auto = autoMouseNext = 0; autoKeysNext.clear(); autoKeys.clear();
+        latched = mouseLatched = 0; keysTapped.clear();
+    }
 
     /** Called once per logic frame before events run. */
     void frame(long frameCount) {
@@ -73,13 +90,12 @@ final class Input {
         now = ((physical & ~consumed) | auto) & ~disabled(2);
         for (int i = 0; i < 8; i++) if ((now & (1 << i)) != 0 && (before & (1 << i)) == 0) pressFrame[i] = frameCount;
         latched = 0;
-        mouseBefore = mouseNow;
         previousMouseMask = mouseMask;
-        mouseMask = autoMouseNext | (!mouseOff && (mouseHeld || mouseLatched) ? 1 : 0);
+        mouseMask = autoMouseNext | (mouseOff ? 0 : mouseHeld | mouseLatched);
         autoMouseNext = 0;
         for (int i = 0; i < 3; i++)
             heldFrames[i] = (mouseMask & (1 << i)) == 0 ? 0 : heldFrames[i]+1;
-        mouseNow = (mouseMask & 1) != 0; mouseLatched = false;
+        mouseLatched = 0;
         keysBefore.clear(); keysBefore.addAll(keysNow);
         keysNow.clear();
         if (!keyboardOff) { keysNow.addAll(keysHeld); keysNow.addAll(keysTapped); }

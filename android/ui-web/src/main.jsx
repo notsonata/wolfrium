@@ -12,6 +12,7 @@ import './drawer.css';
 import { Dropdown, GameDrawer, Input, List, Menu, Notice, Progress, Toast } from './screens.jsx';
 import Preview from './preview.jsx';
 import Cheats from './Cheats.jsx';
+import PadPicker from './PadPicker.jsx';
 
 const host = window.WolfriumHost;
 const CLOSE_MS = 170; // fade-out before the "closed" answer goes to Java
@@ -103,7 +104,7 @@ function App() {
   }, []);
 
   const props = screen && { key: screen.token, spec: screen, open, reply, close };
-  const Screen = screen && { drawer: GameDrawer, cheats: Cheats, menu: Menu, dropdown: Dropdown, notice: Notice, input: Input, list: List, progress: Progress }[screen.type];
+  const Screen = screen && { drawer: GameDrawer, cheats: Cheats, padpicker: PadPicker, menu: Menu, dropdown: Dropdown, notice: Notice, input: Input, list: List, progress: Progress }[screen.type];
   return (
     // reducedMotion="user": with the system's "remove animations" setting, only fades remain.
     <MotionConfig reducedMotion="user">

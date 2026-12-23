@@ -24,18 +24,32 @@ public final class WebSheet {
     /** An answer: "id" (item, button or "__dismiss"), optional "value", and "closed" when the screen went away. */
     public interface Answer { void on(JSONObject answer); }
 
-    private final WebView view;
+    /** How long a screen waits for the page before giving up on it. */
+    private static final int READY_TIMEOUT_MS = 8000;
+
+    private WebView view;
+    private final ViewGroup parent;
     private final Activity activity;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private boolean ready;
+    private boolean ready, loading, waiting, warned, progressUp;
+    private android.app.AlertDialog warning;
+    /** The answer the screen up gets if the page cannot show it. */
+    private String lostAnswer;
+    private final Runnable notReady = this::giveUp;
     private String pending;
     private Answer handler;
     private int token;
-    private Runnable onHide;
+    private Runnable onHide, onShow;
 
-    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     public WebSheet(Activity activity, ViewGroup parent) {
         this.activity = activity;
+        this.parent = parent;
+        create();
+        load();
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    private void create() {
         // With no screen up (only a toast) touches go through to the game.
         view = new WebView(activity) {
             @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) { return handler != null && super.dispatchTouchEvent(e); }
@@ -51,17 +65,73 @@ public final class WebSheet {
         view.setWebViewClient(new WebViewClient() {
             // Only the packed page: links never open another site inside the game.
             @Override public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest r) { return true; }
+            // The page's process was killed (low memory, a WebView update): without this the app is killed too.
+            @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail detail) {
+                if (v == view) rendererGone();
+                return true;
+            }
         });
-        view.addJavascriptInterface(new Bridge(), "WolfriumHost");
+        view.addJavascriptInterface(new Bridge(view), "WolfriumHost");
         view.setVisibility(View.GONE);
         parent.addView(view, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void load() {
+        loading = true;
         view.loadUrl("file:///android_asset/ui/sheet.html");
+    }
+
+    private void rendererGone() {
+        boolean worked = ready;
+        parent.removeView(view);
+        view.destroy();
+        ready = loading = false;
+        pending = null;
+        create();
+        // A page that died while loading is loaded again only when a screen is asked for, not in a loop.
+        if (worked) load();
+        abandon();
+    }
+
+    /** Takes down a screen the page cannot show, answering it so its owner stops waiting (and input is not blocked). */
+    private void abandon() {
+        Answer h = handler;
+        handler = null;
+        pending = null;
+        view.setVisibility(View.GONE);
+        if (h == null) return;
+        if (onHide != null) onHide.run();
+        try { h.on(new JSONObject().put("token", token).put("id", lostAnswer).put("closed", true)); }
+        catch (Exception ignored) {} // as for an answer from the page
+    }
+
+    /** The page is still not ready: stop blocking touches and Back, and say what to do. */
+    private void giveUp() {
+        waiting = false;
+        if (ready || handler == null) return;
+        askToUpdate(); // before the answer, which may ask for another screen
+        abandon();
+    }
+
+    private void askToUpdate() {
+        if (activity.isFinishing() || activity.isDestroyed() || warning != null && warning.isShowing() || warned && progressUp) return;
+        warned = true;
+        warning = new android.app.AlertDialog.Builder(activity)
+                .setTitle(AppLanguage.tr("Las pantallas de Wolfrium no cargan", "Wolfrium's screens are not loading"))
+                .setMessage(AppLanguage.tr("Actualiza «Android System WebView» en Play Store y vuelve a abrir Wolfrium.",
+                        "Update “Android System WebView” in the Play Store, then open Wolfrium again."))
+                .setPositiveButton(AppLanguage.tr("Aceptar", "OK"), null)
+                .setOnDismissListener(d -> { if (onHide != null) onHide.run(); })
+                .show();
     }
 
     public boolean isShowing() { return view.getVisibility() == View.VISIBLE; }
 
     /** Called after a screen closes (to restore immersive mode, unblock input...). */
     public void setOnHide(Runnable r) { onHide = r; }
+
+    /** Called before a screen opens (to release every held button: the fingers' UP events go to the screen). */
+    public void setOnShow(Runnable r) { onShow = r; }
 
     /** The theme setting (SharedPreferences "display" "theme"): "system", "light" or "dark". */
     public static String theme(android.content.Context c) {
@@ -80,12 +150,21 @@ public final class WebSheet {
 
     /** Shows a screen (see android/ui-web/src/screens.jsx for the types); a new screen replaces the one up. */
     public void show(JSONObject spec, Answer answer) {
+        if (onShow != null) onShow.run();
         try {
             spec.put("token", ++token);
             spec.put("theme", theme(activity));
             spec.put("systemDark", systemDark(activity));
         } catch (Exception ignored) {}
         handler = answer;
+        progressUp = "progress".equals(spec.optString("type"));
+        // Never a dismissal that loses progress: a stopped event's notice restarts the game unless told to skip.
+        lostAnswer = "__dismiss";
+        JSONArray buttons = spec.optJSONArray("buttons");
+        for (int i = 0; buttons != null && i < buttons.length(); i++)
+            if ("skip".equals(buttons.optJSONObject(i).optString("id"))) lostAnswer = "skip";
+        if (!loading) load();
+        if (!ready && !waiting) { waiting = true; ui.postDelayed(notReady, READY_TIMEOUT_MS); }
         view.setVisibility(View.VISIBLE);
         view.bringToFront();
         view.requestFocus();
@@ -94,6 +173,7 @@ public final class WebSheet {
 
     public void hide() { if (isShowing()) run("WolfUI.hide()"); }
     public void toast(String text) {
+        if (!loading) load();
         view.setVisibility(View.VISIBLE);
         run("WolfUI.theme(" + JSONObject.quote(theme(activity)) + "," + systemDark(activity) + ")");
         run("document.documentElement.lang=" + JSONObject.quote(AppLanguage.es() ? "es" : "en") + ";WolfUI.toast(" + JSONObject.quote(text) + ")"); ui.postDelayed(() -> { if (handler == null) view.setVisibility(View.GONE); }, 2600); }
@@ -129,9 +209,17 @@ public final class WebSheet {
     }
 
     private final class Bridge {
-        @JavascriptInterface public void reply(String json) { ui.post(() -> answer(json)); }
+        private final WebView owner; // calls of a page that was replaced are ignored
+        Bridge(WebView owner) { this.owner = owner; }
+        @JavascriptInterface public void reply(String json) { ui.post(() -> { if (owner == view) answer(json); }); }
         @JavascriptInterface public void ready() {
-            ui.post(() -> { ready = true; if (pending != null) { String js = pending; pending = null; view.evaluateJavascript(js, null); } });
+            ui.post(() -> {
+                if (owner != view) return;
+                ready = true;
+                waiting = false;
+                ui.removeCallbacks(notReady);
+                if (pending != null) { String js = pending; pending = null; view.evaluateJavascript(js, null); }
+            });
         }
     }
 
@@ -156,6 +244,13 @@ public final class WebSheet {
         return o;
     }
 
+    /** A line of text among the rows of a section. */
+    public static JSONObject note(String id, String text) {
+        JSONObject o = item(id, null, text, null);
+        try { o.put("kind", "note"); } catch (Exception ignored) {}
+        return o;
+    }
+
     public static JSONObject choice(String id, String icon, String label, String detail, String value, String... options) {
         JSONObject o = item(id, icon, label, detail);
         try {
@@ -176,6 +271,20 @@ public final class WebSheet {
         JSONObject o = new JSONObject();
         try { if (title != null) o.put("title", title); JSONArray a = new JSONArray(); for (JSONObject i : items) a.put(i); o.put("items", a); } catch (Exception ignored) {}
         return o;
+    }
+
+    /** Gives a section an id, so the sheet can be opened on it ({@link #openTab}). */
+    public static JSONObject named(String id, JSONObject section) {
+        try { section.put("id", id); } catch (Exception ignored) {}
+        return section;
+    }
+
+    /** The drawer opens on the section with this id (null or unknown: the first). */
+    public static void openTab(JSONObject menu, String id) {
+        JSONArray sections = menu.optJSONArray("sections");
+        for (int i = 0; id != null && sections != null && i < sections.length(); i++)
+            if (id.equals(sections.optJSONObject(i).optString("id")))
+                try { menu.put("initialTab", i); } catch (Exception ignored) {}
     }
 
     /** Puts a picture (shown instead of the icon at the top of a page) into a spec, as a PNG data URL. */

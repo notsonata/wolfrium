@@ -10,7 +10,7 @@
     <application android:label="@string/app_name" android:icon="@drawable/wolficon" android:allowBackup="false" android:largeHeap="true" android:supportsRtl="true" android:theme="@style/Wolfrium">
         <activity android:name=".LibraryActivity" android:exported="false" />
         <!-- Built-in engine for imported games (started with the "gameDir" extra). -->
-        <activity android:name="org.wolfnative.sample.MainActivity" android:exported="false" android:screenOrientation="landscape" android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity android:name="org.wolfnative.sample.MainActivity" android:exported="false" android:screenOrientation="landscape" android:configChanges="keyboard|keyboardHidden|navigation|touchscreen|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|colorMode|locale|layoutDirection|mcc|mnc" android:theme="@android:style/Theme.Material.NoActionBar" />
         <activity android:name=".SplashActivity" android:exported="true" android:theme="@style/WolfriumSplashTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

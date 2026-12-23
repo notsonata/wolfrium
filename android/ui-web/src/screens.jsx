@@ -185,6 +185,8 @@ function Row({ it, reply, close }) {
   const [value, setValue] = useState(it.value);
   const [picking, setPicking] = useState(false);
 
+  if (it.kind === 'note') return <p className="py-3 text-sm leading-snug text-ink-muted">{it.label}</p>;
+
   if (it.kind === 'toggle') {
     return (
       <button role="switch" aria-checked={!!value} className={ROW}
@@ -241,11 +243,12 @@ export function Menu({ spec, open, reply, close }) {
 
 // In-game options only. Reply immediately, but keep each selection when switching tabs.
 function DrawerItem({ it, value, change, close }) {
+  if (it.kind === 'note') return <p className="game-setting text-[13px] leading-snug text-ink-2">{it.label}</p>;
   if (it.kind === 'choice') {
     return (
       <div className="game-setting" role="group" aria-label={it.label} data-setting={it.id}>
         <div className="game-setting-label"><RowIcon it={it} /><RowText it={it} /></div>
-        <div className="game-switches">
+        <div className={cx('game-switches', it.options.length > 4 && 'wrap')}>
           {it.options.map(o => (
             <button key={o.id} aria-pressed={o.id === value}
               onClick={() => { if (o.id !== value) change(o.id); }}>
@@ -317,7 +320,7 @@ export function GameDrawer({ spec, open, reply, close }) {
             <Icon name="x" size={18} />
           </button>
         </header>
-        <div className="game-tabs" role="tablist" aria-label="Secciones" onKeyDown={moveTab}>
+        <div className="game-tabs" role="tablist" aria-label={t('Secciones', 'Sections')} onKeyDown={moveTab}>
           {spec.sections.map((sec, i) => (
             <button key={i} id={'game-tab-' + i} role="tab" aria-controls="game-settings"
               aria-label={tools(sec.title) ? t('Más herramientas', 'More tools') : sec.title} aria-selected={tab === i} tabIndex={tab === i ? 0 : -1}
@@ -359,7 +362,7 @@ export function List({ spec, open, close }) {
           <motion.button key={it.id} onClick={() => close({ id: it.id })} whileTap={TAP}
             className="flex items-center gap-3 rounded-xl bg-surface px-4 py-3 text-left active:bg-raised">
             <span className="w-8 shrink-0 text-sm font-bold tabular-nums text-accent">{it.num ?? ''}</span>
-            <span className="line-clamp-2 break-all text-[14px] font-semibold leading-tight">{it.label}</span>
+            <span className="line-clamp-2 break-words text-[14px] font-semibold leading-tight">{it.label}</span>
           </motion.button>
         ))}
       </div>

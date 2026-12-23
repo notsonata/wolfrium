@@ -1,10 +1,16 @@
 plugins { id 'com.android.application' }
 
 // Release signing: a properties file (storeFile, storePassword, keyAlias, keyPassword) named by the Gradle
-// property 'wolfriumSigning'. Without it, release builds use the debug key.
-def signingFile = findProperty('wolfriumSigning') ? file(findProperty('wolfriumSigning')) : null
+// property 'wolfriumSigning'. Without it, release builds use the debug key; with it, a missing file or key is an error.
 def signing = new Properties()
-if (signingFile?.exists()) signingFile.withInputStream { signing.load(it) }
+if (hasProperty('wolfriumSigning')) {
+    def path = property('wolfriumSigning').toString()
+    if (!path || !file(path).isFile()) throw new GradleException("wolfriumSigning: no signing properties file at '${path}'")
+    file(path).withInputStream { signing.load(it) }
+    def missing = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].findAll { !signing.getProperty(it) }
+    if (missing) throw new GradleException("wolfriumSigning: ${file(path)} lacks ${missing.join(', ')}")
+    if (!file(signing.storeFile).isFile()) throw new GradleException("wolfriumSigning: storeFile '${file(signing.storeFile)}' does not exist")
+}
 
 android {
     namespace 'org.wolfnative.library'
@@ -28,5 +34,10 @@ android {
     // ART's slow interpreter: Aika's gallery drew 18 fps.
     buildTypes { release { signingConfig signing.storeFile ? signingConfigs.release : signingConfigs.debug; minifyEnabled false } }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    testOptions { unitTests.returnDefaultValues = true }
 }
 tasks.named('preBuild').configure { dependsOn rootProject.tasks.named('buildWolfUi') }
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}

@@ -26,9 +26,11 @@
 
 Wolfrium lets you **play WOLF RPG games on Android**. It is an engine written from scratch in Java for Android. It reads a WOLF RPG game's data (maps, databases, common events, pictures, sound) and runs it directly on your phone. Open the game's folder, Wolfrium adds it to your library, and you play.
 
+This is an unofficial fork of [JeremyDaaxel/wolfrium](https://github.com/JeremyDaaxel/wolfrium), with custom on-screen buttons, touch controls, display settings, plugins and fixes.
+
 ## Download
 
-Get the latest APK from [**Releases**](https://github.com/JeremyDaaxel/wolfrium/releases).
+Get the latest APK from [**Releases**](https://github.com/notsonata/wolfrium/releases).
 
 ## Compatibility
 
@@ -63,6 +65,28 @@ Winlator (and similar apps) run the Windows `Game.exe` inside an emulated Window
 - Full-screen scaling, composed at the game's original resolution.
 - English and Spanish interface.
 
+## Plugins
+
+A plugin changes how one game looks or reads without touching the game's own files. It is a `.zip` with a `plugin.json` and, if it replaces pictures or sounds, a `Data` folder laid out like the game's. Install it from the library: tap the game, then **Plugins**.
+
+```json
+{
+  "id": "my-plugin",
+  "name": "My plugin",
+  "version": "1.0",
+  "priority": 0,
+  "text": { "ゴールド": "Gold" },
+  "textRegex": [{ "find": "(\\d+) Yen", "replace": "$1 G" }],
+  "config": { "fonts": ["Inter"], "lineSpacing": 4 }
+}
+```
+
+- Only `id` is required (lowercase letters, digits, `.`, `_`, `-`).
+- When two plugins change the same thing, the higher `priority` wins.
+- `config` accepts `fonts`, `lineSpacing`, `textPadding`, `textCodePage`, `playerVersion` and `moveSpeeds`.
+- Maps, events and databases cannot be replaced: they are converted when the game is imported.
+- Changes apply the next time the game is opened.
+
 ## Requirements
 
 - Android 8.0 or newer.
@@ -70,13 +94,21 @@ Winlator (and similar apps) run the Windows `Game.exe` inside an emulated Window
 
 ## Building
 
-From the `android/` folder with JDK 17, Gradle 8.14 and the Android SDK:
+You need JDK 17, the Android SDK with platform 36 (`ANDROID_HOME`, or `sdk.dir` in `android/local.properties`) and Node.js 20+. From the `android/` folder, with the included Gradle wrapper (`gradlew.bat` in `cmd`, `.\gradlew` in PowerShell):
 
-```powershell
-gradle :launcher:assembleRelease
+```sh
+./gradlew :launcher:assembleRelease
 ```
 
 The APK ends up in `android/launcher/build/outputs/apk/release/`.
+
+The interface in `android/ui-web` is rebuilt with `npm` when its sources change. Add `-PskipUi` to use the already built one, which does not need Node.
+
+Tests:
+
+```sh
+./gradlew :launcher:testDebugUnitTest
+```
 
 ## Project layout
 
@@ -90,7 +122,7 @@ The APK ends up in `android/launcher/build/outputs/apk/release/`.
 ## FAQ
 
 **How do I play WOLF RPG games on Android?**
-Install the Wolfrium APK from [Releases](https://github.com/JeremyDaaxel/wolfrium/releases), copy the game's folder to your phone and open it with **+ Open folder**.
+Install the Wolfrium APK from [Releases](https://github.com/notsonata/wolfrium/releases), copy the game's folder to your phone and open it with **+ Open folder**.
 
 **Is Wolfrium a WOLF RPG emulator?**
 Not exactly. Emulators like Winlator run the Windows `Game.exe` inside an emulated PC. Wolfrium is a native player: it reads the game's data and runs it directly, which is why it starts in seconds and runs at ~60 fps.

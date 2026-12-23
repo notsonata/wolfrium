@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
  * Address layout follows the editor's documented call values; DB and info ranges are partial.
  */
 final class Memory {
+    private static String T(String es, String en) { return AppLanguage.tr(es, en); }
     static final class Ctx {
         final int mapId, eventId, ceId;
         Ctx(int mapId, int eventId, int ceId) { this.mapId = mapId; this.eventId = eventId; this.ceId = ceId; }
@@ -106,7 +107,7 @@ final class Memory {
         if (a >= 9100000 && a < 9180000) return live == null ? 0 : live.info((a - 9100000) / 10, (a - 9100000) % 10);
         if (a >= 9180000 && a < 9190000) {
             int member = (a - 9180000) / 10;
-            if (member != 0) { warn("Información de miembro de grupo " + member); return 0; }
+            if (member != 0) { warn(T("Información de miembro de grupo ", "Party member information ") + member); return 0; }
             return live == null ? 0 : live.info(-2, (a - 9180000) % 10);
         }
         if (a >= 9190000 && a < 9200000) return live == null || c.eventId < 0 ? 0 : live.info(c.eventId, a - 9190000);
@@ -168,7 +169,7 @@ final class Memory {
             int[] who = infoTarget(a, c);
             if (who != null) { live.setInfo(who[0], who[1], v); return true; }
         }
-        if (live != null) warn("Escritura numérica no admitida en " + a);
+        if (live != null) warn(T("Escritura numérica no admitida en ", "Unsupported numeric write to ") + a);
         return false;
     }
 
@@ -276,7 +277,7 @@ final class Memory {
         else if (a >= 1100000000) { kind = 1; off = a - 1100000000; }
         else { kind = 0; off = a - 1000000000; }
         Database d = db[kind];
-        if (d == null) { warn("Base de datos no cargada " + kind); return null; }
+        if (d == null) { warn(T("Base de datos no cargada ", "Database not loaded: ") + kind); return null; }
         int type = off / 1000000, data = (off % 1000000) / 100, field = off % 100;
         if (!store) return d.get(type, data, field);
         return d.set(type, data, field, write) ? Boolean.TRUE : null;
@@ -342,7 +343,7 @@ final class Memory {
                                 break;
                             }
                             if (!a2.matches("-?\\d+") || !a3.matches("-?\\d+") || !m.group(1).matches("-?\\d+"))
-                                warn("Código de BD con argumento no numérico (atoi, sin medir): " + m.group());
+                                warn(T("Código de BD con argumento no numérico (atoi, sin medir): ", "Database code with a non-numeric argument (atoi, not measured): ") + m.group());
                             // Out of range here, the PC players stop with "ERROR: Reading non-existant data number ...
                             // inside Type ..." (measured on 2.20 and 3.69); not reproduced yet.
                             Object o = d == null ? null : d.get(n, atoi(a2), atoi(a3));

@@ -56,9 +56,12 @@ final class GameImport {
         if (list != null) for (File f : list) org.wolfnative.sample.WolfImporter.delete(f);
     }
 
+    /** The application context in the app's language (not the phone's), for this thread's messages. */
+    private static Context appContext(Context c) { return org.wolfnative.sample.AppLanguage.wrap(c.getApplicationContext()); }
+
     static synchronized void start(Context context, Uri tree, Listener l) {
         if (running != null) return;
-        Context app = context.getApplicationContext();
+        Context app = appContext(context);
         listener = l;
         running = new Thread(() -> run(app, tree), "wolfrium-import");
         running.start();
@@ -84,7 +87,7 @@ final class GameImport {
     /** Starts an import from a plain folder: debug builds only (development checks with a folder pushed over adb). */
     static synchronized void startLocal(Context context, File folder, Listener l) {
         if (running != null) return;
-        Context app = context.getApplicationContext();
+        Context app = appContext(context);
         listener = l;
         running = new Thread(() -> run(app, new FileTree(folder)), "wolfrium-import");
         running.start();
@@ -122,7 +125,7 @@ final class GameImport {
             Uri uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, dir.id);
             String[] cols = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE};
             try (Cursor c = cr.query(uri, cols, null, null, null)) {
-                if (c == null) throw new java.io.IOException("No se pudo leer la carpeta " + dir.name);
+                if (c == null) throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("No se pudo leer la carpeta ", "Could not read the folder ") + dir.name);
                 while (c.moveToNext())
                     out.add(new Node(c.getString(0), c.getString(1), Document.MIME_TYPE_DIR.equals(c.getString(2)), c.isNull(3) ? 0 : c.getLong(3)));
             }
@@ -155,21 +158,37 @@ final class GameImport {
 
     private static boolean archive(String name) { return name.toLowerCase(Locale.ROOT).endsWith(".wolf"); }
 
+    private static final int LISTED_GAMES = 4;
+
     /**
-     * The game folder: the picked folder or one up to two levels below it (archives often unzip into an extra folder)
-     * that holds Data/ or Data.wolf. A picked "Data" folder itself (with BasicData or archives) is accepted too.
-     * Returns {game folder, its children} ({null, children, Data folder} for a picked Data folder) or null.
+     * The game folders: the picked folder, or else those up to two levels below it (archives often unzip into an extra
+     * folder) that hold Data.wolf, or a Data/ with BasicData or .wolf archives. A picked "Data" folder itself is accepted
+     * too. Each is {game folder, its children} ({null, children, Data folder} for a picked Data folder). Several means
+     * the player picked a folder of games; the search stops after a few.
      */
-    private static Object[] locate(Tree t, Node folder, int depth) throws Exception {
+    static List<Object[]> locate(Tree t, Node folder) throws Exception {
+        List<Object[]> found = new ArrayList<>();
+        locate(t, folder, 0, found);
+        return found;
+    }
+
+    private static void locate(Tree t, Node folder, int depth, List<Object[]> found) throws Exception {
         List<Node> kids = t.children(folder);
-        if (named(kids, "Data", true) != null || named(kids, "Data.wolf", false) != null) return new Object[]{folder, kids};
-        if (depth == 0 && "data".equalsIgnoreCase(folder.name)) {
-            boolean looksLikeData = named(kids, "BasicData", true) != null;
-            for (Node k : kids) if (!k.dir && archive(k.name)) looksLikeData = true;
-            if (looksLikeData) return new Object[]{null, kids, folder};
+        Node data = named(kids, "Data", true);
+        if (named(kids, "Data.wolf", false) != null || data != null && holdsData(t.children(data))) {
+            found.add(new Object[]{folder, kids});
+        } else if (depth == 0 && "data".equalsIgnoreCase(folder.name) && holdsData(kids)) {
+            found.add(new Object[]{null, kids, folder});
+        } else if (depth < 2) {
+            for (Node k : kids) if (k.dir && found.size() < LISTED_GAMES) locate(t, k, depth + 1, found);
         }
-        if (depth < 2) for (Node k : kids) if (k.dir) { Object[] r = locate(t, k, depth + 1); if (r != null) return r; }
-        return null;
+    }
+
+    /** Whether these are the contents of a WOLF Data folder. */
+    private static boolean holdsData(List<Node> kids) {
+        if (named(kids, "BasicData", true) != null) return true;
+        for (Node k : kids) if (!k.dir && archive(k.name)) return true;
+        return false;
     }
 
     private static void collect(Tree t, Node dir, String prefix, List<Object[]> out) throws Exception {
@@ -185,11 +204,18 @@ final class GameImport {
 
     private static void run(Context c, Tree t) {
         File work = null;
+        long needed = 0;
         try {
             post(c.getString(R.string.import_scan));
             Node picked = t.root();
-            Object[] found = locate(t, picked, 0);
-            if (found == null) throw new UserError(c.getString(R.string.import_no_game));
+            List<Object[]> candidates = locate(t, picked);
+            if (candidates.isEmpty()) throw new UserError(c.getString(R.string.import_no_game));
+            if (candidates.size() > 1) {
+                StringBuilder names = new StringBuilder();
+                for (Object[] g : candidates) names.append(names.length() == 0 ? "" : ", ").append(((Node) g[0]).name);
+                throw new UserError(c.getString(R.string.import_several, names));
+            }
+            Object[] found = candidates.get(0);
             Node gameFolder = (Node) found[0];
             @SuppressWarnings("unchecked") List<Node> kids = (List<Node>) found[1];
             List<Object[]> files = new ArrayList<>(); // {Node, path inside the game copy}
@@ -211,8 +237,7 @@ final class GameImport {
             for (Object[] f : files) { Node n = (Node) f[0]; total += n.size; if (archive(n.name)) packed += n.size; }
             File games = gamesDir(c);
             games.mkdirs();
-            // The copy plus the extracted archives (their contents are at least as large as the archives).
-            long needed = total + packed;
+            needed = spaceNeeded(total, packed);
             if (games.getUsableSpace() < needed) throw new UserError(c.getString(R.string.import_no_space, (int) (needed >> 20)));
             work = new File(games, ".importing-" + System.currentTimeMillis());
             new File(work, "root").mkdirs();
@@ -232,7 +257,7 @@ final class GameImport {
                     }
                 }
                 if (n.size > 0 && out.length() != n.size)
-                    throw new java.io.IOException("Copia incompleta de " + n.name + " (" + out.length() + "/" + n.size + " bytes)");
+                    throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("Copia incompleta de ", "Incomplete copy of ") + n.name + " (" + out.length() + "/" + n.size + " bytes)");
             }
             long t0 = android.os.SystemClock.elapsedRealtime();
             JSONObject config = org.wolfnative.sample.WolfImporter.prepare(work, step -> post(
@@ -256,15 +281,25 @@ final class GameImport {
             }
             java.nio.file.Files.write(new File(work, "wolfrium.json").toPath(), info.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             File target = org.wolfnative.sample.WolfImporter.newGameDir(games, name);
-            if (!work.renameTo(target)) throw new java.io.IOException("No se pudo mover el juego importado");
+            if (!work.renameTo(target)) throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("No se pudo mover el juego importado", "Could not move the imported game"));
             File game = target;
             finish(l -> l.done(game, name));
         } catch (Throwable e) {
             if (work != null) org.wolfnative.sample.WolfImporter.delete(work);
-            String message = e instanceof UserError ? e.getMessage() : e.getClass().getSimpleName() + ": " + e.getMessage();
+            String message = e instanceof UserError ? e.getMessage()
+                    : org.wolfnative.sample.WolfImporter.noSpace(e) ? c.getString(R.string.import_no_space, (int) (needed >> 20))
+                    : e.getClass().getSimpleName() + ": " + e.getMessage();
             android.util.Log.e("Wolfrium", "Import", e);
             finish(l -> l.failed(message));
         }
+    }
+
+    /**
+     * Free space an import needs: the copy, the extracted archives (contents can be larger than the archive; each
+     * archive is deleted after it is extracted) and the converted data.
+     */
+    static long spaceNeeded(long total, long packed) {
+        return total + packed + packed / 2 + Math.max(128L << 20, total / 10);
     }
 
     static final class UserError extends Exception { UserError(String m) { super(m); } }

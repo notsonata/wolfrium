@@ -76,6 +76,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         public int baseFont() { int f = memory.get(9000008, eventCtx(-1)); return f > 0 ? f : ui.font; }
         public int textPadding() { return config.optInt("textPadding", 0); }
         public int lineSpacing() { return config.optInt("lineSpacing", 3); }
+        public String string(String raw, Memory m, Memory.Ctx c) { return pluginText == null ? m.expand(raw, c) : pluginText.show(raw, s -> m.expand(s, c)); }
         public int textSpeed() { return memory.get(9000011, eventCtx(-1)); }
         public int[] mouse() { return input.mouseSeen ? new int[]{input.mouseX, input.mouseY} : null; }
     });
@@ -100,11 +101,22 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     GameView game;
     TouchPad pad;
     boolean uiBlocked, paused, destroyed;
+    /** fatal() stopped the game: no frame runs until restart(). */
+    boolean stopped;
     boolean editingValues;
     /** Wolfrium's own screens (HTML/CSS, engine-assets/ui). */
     WebSheet sheet;
     /** Player settings (SharedPreferences "display"): speed 1/2/4, scale fit/integer/stretch, smooth filter, vibration. */
     android.content.SharedPreferences display;
+    /** Per-game player settings and what applies them (see GameSettings). */
+    GameSettings settings;
+    GameSettingsMenu settingsMenu;
+    SoundMix mix;
+    final ScreenEffects effects = new ScreenEffects();
+    /** The game's own fonts; fontChosen: the player's choice replaces them. */
+    Typeface[] gameFonts;
+    Typeface gameFace;
+    boolean fontChosen;
     int speed = 1;
     int heldX, heldY, confirmLatch, cancelLatch, hardwareHeld, okHeldFrames;
     final Input input = new Input();
@@ -116,7 +128,9 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     MediaPlayer musicOld, ambienceOld;
     final AudioFade musicFade = new AudioFade(), ambienceFade = new AudioFade();
     final HashSet<Integer> soundStreams = new HashSet<>();
-    String musicFile = "";
+    String musicFile = "", ambienceFile = "";
+    float musicPitch = 1, ambiencePitch = 1;
+    AudioFocus audioFocus;
     int ambienceNumber = -1;
     int musicNumber = -1;
     SoundPool sounds;
@@ -138,6 +152,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
      * json/fonts). Null: a per-game development APK, which packages both as assets.
      */
     File gameDir;
+    /** Plugins of this game (gameDir/plugins), read once when it opens; overlay and pluginText are null when none is in use. */
+    List<PluginStore.Installed> plugins = Collections.emptyList();
+    PluginOverlay overlay;
+    PluginText pluginText;
     final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
 
     static final class Actor {
@@ -155,6 +173,13 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         final MoveUnits.Jump jump = new MoveUnits.Jump();
         int elevation(int tile) { return height + jump.lift(tile); }
         void resetMotion() { walk.reset(); jump.reset(); }
+        /** A new or loaded game: nothing that a route or an effect changed on the hero or the party stays. */
+        void resetGame() {
+            resetMotion(); resetRouteState();
+            forced = null; forcedCtx = null; forcedIndex = forcedFlags = 0; nextRoute = 0;
+            opacity = 255; speed = -1; full = false;
+            shakeTimes = shakeDuration = flashDuration = blinkKind = 0;
+        }
         JSONArray forced;
         /** Context of the command that issued {@link #forced}: its variable arguments are read there (CSelf of a common). */
         Memory.Ctx forcedCtx;
@@ -178,7 +203,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
 
     final android.view.Choreographer.FrameCallback tick = new android.view.Choreographer.FrameCallback() {
         public void doFrame(long frameTimeNanos) {
-        if (paused || destroyed || game == null) return;
+        if (paused || destroyed || stopped || game == null) return;
         if (editingValues) {
             clock.reset();
             android.view.Choreographer.getInstance().postFrameCallback(this);
@@ -187,9 +212,9 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         long now = SystemClock.uptimeMillis();
         if (now < haltUntil) { clock.reset(); android.view.Choreographer.getInstance().postFrameCallback(this); return; }
         animationClock = now;
-        int frames = clock.advance(frameTimeNanos, speed);
+        int frames = clock.advance(frameTimeNanos, fastForward ? 4 : speed);
         long beforeLogic = System.nanoTime();
-        for (int i = 0; i < frames; i++) {
+        for (int i = 0; i < frames && !stopped; i++) {
             if (i + 1 < frames) pics.skipTextPass(frameCount + 1);
             logicFrame();
             commands += frameCommands;
@@ -200,7 +225,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         // At 90/120 Hz some display callbacks have no new 60 Hz game state.
         // Touch and resize can still invalidate the view independently.
         if (frames > 0) game.invalidate();
-        if (!paused && !destroyed) android.view.Choreographer.getInstance().postFrameCallback(this);
+        if (!paused && !destroyed && !stopped) android.view.Choreographer.getInstance().postFrameCallback(this);
     }};
 
     final ArrayList<String> traceLines = new ArrayList<>();
@@ -244,6 +269,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         // Own light/dark themes: the phone's forced dark mode (Honor HwForceDarkManager) must not repaint our views;
         // it blanked Wolfrium's fox in the library while scrolling.
         if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().getDecorView().setForceDarkAllowed(false);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
+        audioFocus = new AudioFocus(this, this::pauseTracks, this::resumeTracks);
         String importedDir = getIntent().getStringExtra("gameDir");
         if (importedDir != null) gameDir = new File(importedDir);
         // Detailed command traces are expensive. Opt in for just this launch.
@@ -277,6 +304,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
 
     /** Converted data (JSON), player version and fonts: everything that does not need the main thread. */
     void loadData() throws Exception {
+        settings = GameSettingsMenu.settings(this, gameDir);
             maps = new JSONArray(read("maps.json"));
         tilesets = new JSONArray(read("tilesets.json"));
         commonEvents = new JSONArray(read("common-events.json"));
@@ -297,6 +325,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             if (modern ? build >= 300 && build < 400 : build == 220 || build == 222)
                 config.put("playerVersion", build);
         }
+        loadPlugins();
+        // The player's profile for this game, when it suits the format family: it wins over the measured one and any plugin's.
+        int profileChoice = settings.number(GameSettings.PLAYER_VERSION);
+        if (GameSettings.playerVersionFits(profileChoice, "wolf3".equals(config.optString("formatFamily")))) config.put("playerVersion", profileChoice);
         compatibility = new WolfCompatibility(config);
         pics.compat = compatibility;
         profile = optionalJson("profile.json");
@@ -310,6 +342,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         heroSquare = config.optInt("heroHitbox", 1) == 1;
         ui.icons = n -> bitmap(String.format(Locale.ROOT, "BasicData/icon%03d.png", n));
         for (int i = 0; i < inventory.length(); i++) { String p = inventory.getJSONObject(i).getString("path"); assetPaths.put(p.toLowerCase(Locale.ROOT), p); }
+        if (overlay != null) overlay.addTo(assetPaths);
         loadGameFonts();
         heroGraphic = config.optString("heroGraphic", "");
         if (heroGraphic.isEmpty()) heroGraphic = config.optString("previewHeroGraphic", "");
@@ -326,32 +359,51 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         }
     }
 
+    /** Enabled plugins: their settings go over game.json's, the one with the highest priority last. */
+    void loadPlugins() {
+        if (gameDir == null) return;
+        plugins = new PluginStore(gameDir).list();
+        ArrayList<PluginManifest> used = new ArrayList<>();
+        ArrayList<File> folders = new ArrayList<>();
+        for (PluginStore.Installed p : plugins) if (p.enabled) { used.add(p.manifest); folders.add(p.folder); }
+        if (used.isEmpty()) return;
+        for (int i = used.size() - 1; i >= 0; i--) used.get(i).apply(config);
+        overlay = PluginOverlay.of(folders);
+        pluginText = PluginText.of(used, this::record);
+    }
+
     /** Views, sound and the first frame, on the main thread once loadData is done. */
     void startGame() {
         try {
             loadSkin();
             display = getSharedPreferences("display", MODE_PRIVATE);
-            speed = Math.max(1, display.getInt("speed", 1));
+            speed = settings.number(GameSettings.SPEED);
+            settingsMenu = new GameSettingsMenu(this, settings);
+            mix = new SoundMix(settings);
+            effects.configure(settings);
             game = new GameView();
+            applyText();
             android.content.SharedPreferences controls = getSharedPreferences("controls", MODE_PRIVATE);
             pad = new TouchPad(this, getResources().getDisplayMetrics().density, new TouchPad.Store() {
                 public String get(String key, String fallback) { return controls.getString(key, fallback); }
                 public void put(String key, String value) { controls.edit().putString(key, value).apply(); }
             });
             pad.setKeys(WolfKeys.used(commonEvents, maps)); // buttons for the letter/number keys this game reads
+            pad.setGame(PadButtons.gameId(gameDir == null ? null : gameDir.getName(), getPackageName()));
             try { pad.setTypeface(Typeface.createFromAsset(getAssets(), "wolfrium/Inter-SemiBold.ttf")); } catch (RuntimeException ignored) {} // Wolfrium's font (the game's own text keeps its fonts)
             android.widget.FrameLayout stage = new android.widget.FrameLayout(this);
             stage.addView(game, new android.widget.FrameLayout.LayoutParams(-1, -1));
             setContentView(stage);
             sheet = new WebSheet(this, stage);
             sheet.setOnHide(this::immersive);
+            sheet.setOnShow(this::releaseInputs);
             immersive();
             sounds = new SoundPool.Builder().setMaxStreams(8).setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build()).build();
             sounds.setOnLoadCompleteListener((pool, id, result) -> {
                 if (result != 0) return;
                 soundsReady.add(id);
                 float[] p = pendingPlay.remove(id);
-                if (p != null) soundStreams.add(pool.play(id, p[0], p[0], 0, 0, p[1]));
+                if (p != null) soundStreams.add(mix.play(pool, id, p[0], p[1]));
             });
             restart();
             // onResume ran while loading (game was null): start the frame loop now.
@@ -398,7 +450,11 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (gameDir == null) return getAssets().open(path);
         return new java.io.BufferedInputStream(new java.io.FileInputStream(local(path)), 65536);
     }
-    File local(String path) { return path.startsWith("Data/") ? new File(gameDir, path) : new File(new File(gameDir, "json"), path); }
+    File local(String path) {
+        File plugin = overlay == null ? null : overlay.file(path);
+        if (plugin != null) return plugin;
+        return path.startsWith("Data/") ? new File(gameDir, path) : new File(new File(gameDir, "json"), path);
+    }
     /** Packaged path for a game-relative file; Windows games reference files with inconsistent case. */
     String asset(String file) {
         String path = "Data/" + file.replace('\\', '/');
@@ -445,15 +501,15 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             try (InputStream in = saved ? new java.io.FileInputStream(saveFile(plain.substring(3))) : open(asset(name))) {
                 BitmapFactory.Options o = new BitmapFactory.Options(); o.inScaled = false;
                 Bitmap b = BitmapFactory.decodeStream(in, null, o);
-                if (b == null) { missingImages.add(name); record("Imagen no decodificable: " + name); return null; }
+                if (b == null) { missingImages.add(name); record(T("Imagen no decodificable: ", "Image could not be decoded: ") + name); return null; }
                 images.put(name, b);
                 return b;
             } catch (OutOfMemoryError oom) {
                 images.evictAll();
-                record("Memoria insuficiente al cargar imagen: " + name);
+                record(T("Memoria insuficiente al cargar imagen: ", "Not enough memory to load image: ") + name);
             } catch (Exception e) {
                 missingImages.add(name);
-                record("Imagen no disponible: " + name);
+                record(T("Imagen no disponible: ", "Image not available: ") + name);
                 return null;
             }
         }
@@ -466,8 +522,31 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         msGothicMessages = ("msgothic".equals(baseName) || "msゴシック".equals(baseName))
                 && !(SW == 320 && SH == 240);
         new GameFonts(getAssets(), this::record).resolve(gameDir, assetPaths.values(),
-            new File(getFilesDir(), "fonts"), names, ui.fonts);
+            new File(getFilesDir(), "fonts"), names, ui.fonts, overlay);
         if (ui.fonts[0] != null) ui.paint.setTypeface(ui.fonts[0]);
+        gameFonts = ui.fonts.clone();
+        gameFace = ui.paint.getTypeface();
+    }
+
+    /** The player's font over the game's, and new layouts for the text on screen (size, spacing, shadow). */
+    void applyText() {
+        Typeface font = GameFonts.choice(getAssets(), new File(getFilesDir(), "fonts"), settings.text(GameSettings.FONT));
+        fontChosen = font != null;
+        for (int i = 0; i < ui.fonts.length; i++) ui.fonts[i] = fontChosen ? font : gameFonts[i];
+        ui.paint.setTypeface(fontChosen ? font : gameFace);
+        pics.invalidateText();
+        if (msgLayout != null) msgLayout = layoutMessage();
+        if (game != null) game.invalidate();
+    }
+
+    /** A setting changed in the options sheet: everything that can follow at once does. */
+    void applySettings() {
+        speed = settings.number(GameSettings.SPEED);
+        effects.configure(settings);
+        applyText();
+        game.applyFilter();
+        game.relayout();
+        mix.apply(music, musicOld, ambience, ambienceOld, sounds, soundStreams);
     }
 
     File cached(String file) throws IOException {
@@ -479,6 +558,9 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     }
     void fatal(Exception e) {
         Log.e(TAG, "Runtime", e);
+        if (stopped) return; // the first error is the one to report
+        stopped = true;
+        handler.removeCallbacksAndMessages(null); // a restart or load already asked for would run the game under the notice
         if (sheet == null) { new AlertDialog.Builder(this).setTitle(T("Error de lectura", "Read error")).setMessage(e.toString()).setPositiveButton(T("Cerrar", "Close"), (d, w) -> finish()).show(); return; }
         sheet.show(WebSheet.notice("error", T("Error de lectura", "Read error"), T("Wolfrium no pudo leer un archivo de este juego. Volver a importarlo suele resolverlo.", "Wolfrium could not read a file of this game. Importing it again usually fixes it."),
             e.toString(), T("close|Cerrar el juego|primary", "close|Close the game|primary")), a -> finish());
@@ -489,7 +571,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     void restart() {
         try {
             handler.removeCallbacksAndMessages(null);
+            if (stopped) { stopped = false; startLoop(); }
             scheduler.reset(true);
+            releaseInputs(); // a toggled button would act on the title screen
+            input.reset();
             memory = new Memory(oldEngine());
             memory.live = this;
             memory.db[0] = new Memory.Database(new JSONObject(userDb));
@@ -511,18 +596,15 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             screenTone.reset();
             transition.init("wolf3".equals(config.optString("formatFamily")));
             frozenScreen = transitionMask = transitionGraphicSet = null; stillScene = null; haltUntil = 0;
-            hardStopAmbience();
+            stopAllSound();
             scrollFromX = scrollFromY = scrollToX = scrollToY = 0; scrollLocked = false;
-            heroGraphic = baseHeroGraphic; followers.clear();
+            heroGraphic = baseHeroGraphic; followers.clear(); savedParty.clear();
             playStart = SystemClock.uptimeMillis();
             ui.setScreen(SH);
-            hero.x = config.optInt("startX", 0) * 2; hero.y = config.optInt("startY", 0) * 2; hero.direction = 2; hero.forced = null; hero.opacity = 255;
+            hero.resetGame(); for (Actor m : party) m.resetGame();
+            hero.x = config.optInt("startX", 0) * 2; hero.y = config.optInt("startY", 0) * 2; hero.direction = 2;
             gatherParty(); partyFlag3 = false; partyFlag9 = true; followerOpacity = 255;
-            hero.full = !halfStep; hero.speed = -1;
-            hero.shakeTimes = hero.shakeDuration = 0;
-            hero.flashDuration = hero.blinkKind = 0;
-            audioScheduler.clear();
-            musicFile = "";
+            hero.full = !halfStep;
             loadMap(config.optInt("startMap", 0));
         } catch (Exception e) { fatal(e); }
     }
@@ -534,9 +616,9 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         JSONObject found = null;
         int index = -1;
         for (int i = 0; i < maps.length(); i++) if (maps.getJSONObject(i).getString("file").equalsIgnoreCase(file)) { index = i; break; }
-        if (index < 0) throw new IllegalStateException("Mapa no convertido: " + file);
+        if (index < 0) throw new IllegalStateException(T("Mapa no convertido: ", "Map not converted: ") + file);
         found = maps.getJSONObject(index).has("error") ? maps.getJSONObject(index) : mapAt(index);
-        if (found.has("error")) throw new IllegalStateException("El archivo de mapa " + file + " del juego está dañado: " + found.getString("error"));
+        if (found.has("error")) throw new IllegalStateException(T("El archivo de mapa " + file + " del juego está dañado: ", "The game's map file " + file + " is damaged: ") + found.getString("error"));
         map = found; mapId = id;
         mapW = map.getInt("width"); mapH = map.getInt("height"); layers = map.getInt("layerCount");
         JSONArray raw = map.getJSONArray("tiles");
@@ -576,7 +658,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (panorama == null) return;
         panoramaLinked = link instanceof Number && ((Number) link).intValue() != 0;
         if ((sx instanceof Number && ((Number) sx).intValue() != 0) || (sy instanceof Number && ((Number) sy).intValue() != 0))
-            approximate(150, "Velocidad de fondo de mapa sin medir: se dibuja quieto");
+            approximate(150, T("Velocidad de fondo de mapa sin medir: se dibuja quieto", "Map background speed not measured: drawn still"));
         panoramaPaint.setShader(new BitmapShader(panorama, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
     }
 
@@ -623,6 +705,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     boolean dialogOpen() { return message != null || choiceItems != null || uiBlocked; }
 
     void logicFrame() {
+        if (pad != null) pad.frame();
         frameCount++;
         if (transition.running) {
             transition.advance(frameCount);
@@ -695,7 +778,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         JSONObject ce = commonById.get(id);
         if (Interpreter.TRACE != null) Interpreter.TRACE.accept("START común " + id + " " + ce.optString("name") + (autorun ? " (autoejecución)" : " (reservado)"));
         try {
-            main = new Interpreter(this, "Común " + id + " " + ce.optString("name"), false, ce.getJSONArray("commands"), new Memory.Ctx(mapId, -1, id));
+            main = new Interpreter(this, T("Común ", "Common ") + id + " " + ce.optString("name"), false, ce.getJSONArray("commands"), new Memory.Ctx(mapId, -1, id));
             mainCommon = autorun ? id : -1; mainAutorun = -1;
             runInterpreter(main);
         } catch (Exception e) { fatal(e); }
@@ -721,10 +804,11 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 if (a.erased || a.page == null || a.page.getInt("trigger") != 2 || haltedMap.contains(a.id)) { parallelMap.remove(a.id); continue; }
                 Interpreter in = parallelMap.get(a.id);
                 if (in == null) {
-                    in = new Interpreter(this, map.getString("file") + " / paralelo " + a.event.optString("name") + " (" + a.id + ")", true, a.page.getJSONArray("commands"), eventCtx(a.id));
+                    in = new Interpreter(this, map.getString("file") + T(" / paralelo ", " / parallel ") + a.event.optString("name") + " (" + a.id + ")", true, a.page.getJSONArray("commands"), eventCtx(a.id));
                     parallelMap.put(a.id, in);
                 }
                 runInterpreter(in);
+                if (actors.get(a.id) != a) return; // it changed the map: the other events of this list are gone
                 if (in.finished()) parallelMap.remove(a.id);
             }
         } catch (Exception e) { fatal(e); }
@@ -748,8 +832,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     }
 
     void failed(Interpreter in, int code, String reason) {
-        String detail = in.location() + " · comando " + code + "\n" + reason;
-        record("Detenido: comando " + code + " · " + reason);
+        String detail = in.location() + T(" · comando ", " · command ") + code + "\n" + reason;
+        record(T("Detenido: comando ", "Stopped: command ") + code + " · " + reason);
         Log.w(TAG, detail);
         if (in.background) {
             for (Map.Entry<Integer, Interpreter> e : parallelCommon.entrySet()) if (e.getValue() == in) haltedCommon.add(e.getKey());
@@ -791,7 +875,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (!code.startsWith("<<")) return "<<Error>> Missing \"<<\"";
         if (code.indexOf(">>") < 0) return "<<Error>> Missing \">>\"";
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?s)<<([A-Z_]+)([^>]*)>>(.*)").matcher(code);
-        if (!m.matches()) throw new Interpreter.Unsupported(122, "Código especial no reconocido");
+        if (!m.matches()) throw new Interpreter.Unsupported(122, T("Código especial no reconocido", "Special code not recognised"));
         String name = m.group(1), params = m.group(2), text = m.group(3);
         switch (name) {
             case "GET_FILE_EXIST": return gameFileExists(text, false) ? "1" : "0";
@@ -890,7 +974,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 else say.run();
                 return null;
             }
-            default: throw new Interpreter.Unsupported(122, "Código especial " + name);
+            default: throw new Interpreter.Unsupported(122, T("Código especial ", "Special code ") + name);
         }
     }
 
@@ -950,7 +1034,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         int found = -1;
         for (Map.Entry<String, Integer> e : commonByName.entrySet())
             if (!name.isEmpty() && e.getKey().endsWith(name)) { if (found >= 0) return -1; found = e.getValue(); }
-        if (found >= 0) { approximate(300, "Llamada por nombre por sufijo: " + name); commonByName.put(name, found); }
+        if (found >= 0) { approximate(300, T("Llamada por nombre por sufijo: ", "Call by name matched by its ending: ") + name); commonByName.put(name, found); }
         return found;
     }
     @Override public JSONArray mapEventPage(int eventId, int page) {
@@ -972,6 +1056,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public boolean message(Interpreter in, String text) {
         if (dryRun) return true;
         if (dialogOpen()) return false;
+        if (pluginText != null) {
+            Interpreter.Frame f = in.stack.peek();
+            text = pluginText.show(f.cmds.optJSONObject(f.pc - 1).optJSONArray("strings").optString(0, ""), s -> memory.expand(s, f.ctx));
+        }
         Memory.Ctx ctx = eventCtx(-1);
         java.util.regex.Matcher m = WolfText.FACE.matcher(text);
         if (m.find()) { memory.set(9000000, Integer.parseInt(m.group(1)), ctx); text = text.substring(m.end()); }
@@ -980,9 +1068,9 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         messageOwner = in;
         // Official Sys1/2: coordinates are captured when Show Message starts; only -1 is default.
         msgX = memory.get(9000001, ctx); msgY = memory.get(9000002, ctx);
-        msgLayout = WolfText.layout(text, ui.paint, textEnv, memory.get(9000008, ctx) > 0 ? memory.get(9000008, ctx) : ui.font,
-            config.optInt("textPadding", 0), messageLineSpacing(), 0);
-        msgLayout.msGothicMessage = msGothicMessages;
+        msgFont = memory.get(9000008, ctx) > 0 ? memory.get(9000008, ctx) : ui.font;
+        msgText = text;
+        msgLayout = layoutMessage();
         msgStep = msgShown = 0; msgBudget = 0; msgInstant = msgPaused = msgClose = false;
         msgSpeed = memory.get(9000009, ctx);
         msgWait = Math.max(0, memory.get(9000010, ctx));
@@ -1001,6 +1089,16 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         return SW == 320 && SH == 240 ? spacing / 2f : spacing;
     }
 
+    /** The message's layout; the same steps whatever the text settings, so typing continues where it was. */
+    WolfText.Layout layoutMessage() {
+        WolfText.Layout layout = WolfText.layout(msgText, ui.paint, textEnv, msgFont,
+            config.optInt("textPadding", 0), messageLineSpacing(), 0);
+        layout.msGothicMessage = msGothicMessages && !fontChosen;
+        return layout;
+    }
+
+    String msgText;
+    int msgFont;
     WolfText.Layout msgLayout;
     int msgStep, msgShown, msgSpeed, msgWait, msgX, msgY;
     float msgBudget;
@@ -1012,6 +1110,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         public Bitmap icon(int n) { return ui.icons == null ? null : ui.icons.apply(n); }
         public Bitmap image(String path) { return bitmap(path); }
         public Typeface font(int n) { return n >= 1 && n <= 3 ? ui.fonts[n] : null; }
+        public float textScale() { return settings.number(GameSettings.TEXT_SIZE) / 100f; }
+        public int letterSpacing() { return settings.number(GameSettings.LETTER_SPACING); }
+        public int lineAdjust() { return settings.number(GameSettings.LINE_SPACING); }
+        public int textShadow() { String s = settings.text(GameSettings.TEXT_SHADOW); return "on".equals(s) ? 1 : "off".equals(s) ? -1 : 0; }
     };
 
     boolean msgDone() { return msgLayout == null || msgStep >= msgLayout.steps.size(); }
@@ -1090,6 +1192,14 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public boolean choices(Interpreter in, String[] options, boolean cancelable, int defaultIndex) {
         if (dryRun) return true;
         if (dialogOpen()) return false;
+        if (pluginText != null) {
+            Interpreter.Frame f = in.stack.peek();
+            JSONObject command = f.cmds.optJSONObject(f.pc - 1);
+            JSONArray strings = command.optJSONArray("strings");
+            String[] raw = new String[Math.min(command.optJSONArray("args").optInt(0) & 15, strings.length())];
+            for (int i = 0; i < raw.length; i++) raw[i] = strings.optString(i, "");
+            options = pluginText.choices(raw, options, s -> memory.expand(s, f.ctx));
+        }
         int gap = config.optInt("choiceSpacing", 5);
         ui.setFont(memory.get(9000008, eventCtx(-1)), choiceLayout3() ? choiceSpacing3()
                 : compatibility.classicChoices ? gap : gap - 2);
@@ -1213,7 +1323,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             // Events and followers are repositioned on the current map (the map field does not apply to them). A missing
             // event or follower is ignored (GamePro 3.717).
             Actor a = target <= -3 ? (-target - 3 < followers.size() && -target - 3 < party.length ? party[-target - 3] : null) : actors.get(target);
-            if (a == null) { record("Transferencia de un personaje inexistente ignorada: " + target); return; }
+            if (a == null) { record(T("Transferencia de un personaje inexistente ignorada: ", "Ignored transfer of a character that does not exist: ") + target); return; }
             a.x = x * 2; a.y = y * 2; a.oldX = a.x; a.oldY = a.y; a.movedAt = 0; a.resetMotion();
             return;
         }
@@ -1326,7 +1436,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 sound(new JSONObject().put("args", new JSONArray().put((selector << 8) | (kind << 4)).put(0))
                     .put("strings", new JSONArray()), eventCtx(-1));
             } catch (Exception ex) {
-                Log.e(TAG, "Audio del mapa", ex); record("Audio del mapa no disponible: " + (kind == 0 ? "BGM " : "BGS ") + selector);
+                Log.e(TAG, "Audio del mapa", ex); record(T("Audio del mapa no disponible: ", "Map audio not available: ") + (kind == 0 ? "BGM " : "BGS ") + selector);
             }
         }
     }
@@ -1341,8 +1451,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         int source = CommandOptions.soundSource(flags), entry = CommandOptions.soundEntry(flags);
         int process = CommandOptions.soundProcess(flags);
         if (kind > 2 || (entry != 0xffff && source > 2) || (process < 0 || process > 3))
-            throw new Interpreter.Unsupported(140, "Opciones de sonido 0x" + Integer.toHexString(flags));
-        if (process == 3) { approximate(140, "Liberacion de todos los sonidos no usados pendiente"); return; }
+            throw new Interpreter.Unsupported(140, T("Opciones de sonido 0x", "Sound options 0x") + Integer.toHexString(flags));
+        if (process == 3) { approximate(140, T("Liberacion de todos los sonidos no usados pendiente", "Releasing all unused sounds is not implemented yet")); return; }
         if (entry == 0xffff) { stopSoundWithTime(kind, Math.max(0, memory.get(a.optInt(1), ctx))); return; }
         String file;
         float volume, pitch;
@@ -1364,7 +1474,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             number = source == 1 ? memory.get(a.getInt(2), ctx) : entry;
             if (number == -1) { stopSoundWithTime(kind, Math.max(0, memory.get(a.optInt(1), ctx))); return; }
             JSONArray list = rows(kind + 1);
-            if (number < 0 || number >= list.length()) throw new Interpreter.StateError(140, "Sonido de BD fuera de rango: " + number);
+            if (number < 0 || number >= list.length()) throw new Interpreter.StateError(140, T("Sonido de BD fuera de rango: ", "Database sound out of range: ") + number);
             JSONArray row = list.getJSONArray(number);
             // Database volume or frequency 0 means 100 for BGM, BGS and SE (2.22 FUN_0047a5d0 reads fields 1 and 2 and
             // replaces 0 with 100).
@@ -1374,7 +1484,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         // Start position in milliseconds, BGM and BGS only (2.22 FUN_0045abb0 reads it as argument 4 and passes it to
         // FUN_0047a5d0, which seeks with FUN_0055d2a0: samples = ms * rate / 1000; the SE branch ignores it).
         int startMs = kind < 2 && a.length() > 3 ? Math.max(0, memory.get(a.getInt(3), ctx)) : 0;
-        if (kind < 2 && source == 2 && a.optInt(6) != 0) approximate(140, "Punto de bucle de audio pendiente");
+        if (kind < 2 && source == 2 && a.optInt(6) != 0) approximate(140, T("Punto de bucle de audio pendiente", "Audio loop point not implemented yet"));
         if (dryRun || file.isEmpty()) return;
         if (process == 2) {
             audioScheduler.cancel(file);
@@ -1395,7 +1505,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             if (fadeOrDelay > 0) {
                 // Begin decoding before the due frame; playback still starts on the WOLF logic clock.
                 try { if (!soundIds.containsKey(file)) soundIds.put(file, sounds.load(cached(file).getAbsolutePath(), 1)); }
-                catch (Exception ex) { record("Efecto de sonido no disponible: " + file); return; }
+                catch (Exception ex) { record(T("Efecto de sonido no disponible: ", "Sound effect not available: ") + file); return; }
                 audioScheduler.schedule(frameCount, fadeOrDelay, file, volume, pitch);
             } else playSound(file, volume, pitch);
         }
@@ -1404,7 +1514,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             // The BGM entry already playing keeps playing: only its volume is updated (2.22 FUN_0047a5d0, "param_3 ==
             // current" branch, which seeks only when a start position is given).
             if (kind == 0 && number >= 0 && number == musicNumber && music != null) {
-                musicFade.set(percent); music.setVolume(volume, volume);
+                musicFade.set(percent); mix.set(music, volume, GameSettings.MUSIC_VOLUME);
                 if (startMs > 0) try { music.seekTo(startMs); } catch (IllegalStateException ignored) {}
                 return;
             }
@@ -1415,22 +1525,23 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             catch (Exception ex) {
                 next.release();
                 if (kind == 1) throw ex;
-                Log.e(TAG, "Audio " + file, ex); record("Audio no disponible: " + file); next = null;
+                Log.e(TAG, "Audio " + file, ex); record(T("Audio no disponible: ", "Audio not available: ") + file); next = null;
             }
             if (kind == 0) {
                 if (musicOld != null) musicOld.release();
-                musicOld = music; music = next; musicNumber = number; musicFile = file;
+                musicOld = music; music = next; musicNumber = number; musicFile = file; musicPitch = pitch;
                 musicFade.play(percent, fadeOrDelay);
             } else {
                 if (ambienceOld != null) ambienceOld.release();
-                ambienceOld = ambience; ambience = next; ambienceNumber = number;
+                ambienceOld = ambience; ambience = next; ambienceNumber = number; ambienceFile = file; ambiencePitch = pitch;
                 ambienceFade.play(percent, fadeOrDelay);
             }
             if (next != null) {
-                next.setVolume(0, 0); // the first frame of the fade is silent (AudioFade: counter == total)
+                // the first frame of the fade is silent (AudioFade: counter == total)
+                mix.set(next, 0, kind == 0 ? GameSettings.MUSIC_VOLUME : GameSettings.AMBIENCE_VOLUME);
                 next.setPlaybackParams(new android.media.PlaybackParams().setSpeed(pitch).setPitch(pitch));
                 if (startMs > 0) next.seekTo(startMs);
-                if (paused) next.pause(); else next.start();
+                if (audible()) next.start(); else next.pause();
             }
         }
     }
@@ -1438,24 +1549,21 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     /** One frame of the BGM and BGS fades (2.22 FUN_004bb030). */
     void fadeAudio() {
         musicFade.frame(musicOld != null, music != null);
-        if (musicFade.oldOut >= 0 && musicOld != null) setVolume(musicOld, musicFade.oldOut);
-        if (musicFade.currentOut >= 0 && music != null) setVolume(music, musicFade.currentOut);
+        if (musicFade.oldOut >= 0 && musicOld != null) setVolume(musicOld, musicFade.oldOut, GameSettings.MUSIC_VOLUME);
+        if (musicFade.currentOut >= 0 && music != null) setVolume(music, musicFade.currentOut, GameSettings.MUSIC_VOLUME);
         if (musicFade.releaseOld && musicOld != null) { musicOld.release(); musicOld = null; }
         ambienceFade.frame(ambienceOld != null, ambience != null);
-        if (ambienceFade.oldOut >= 0 && ambienceOld != null) setVolume(ambienceOld, ambienceFade.oldOut);
-        if (ambienceFade.currentOut >= 0 && ambience != null) setVolume(ambience, ambienceFade.currentOut);
+        if (ambienceFade.oldOut >= 0 && ambienceOld != null) setVolume(ambienceOld, ambienceFade.oldOut, GameSettings.AMBIENCE_VOLUME);
+        if (ambienceFade.currentOut >= 0 && ambience != null) setVolume(ambience, ambienceFade.currentOut, GameSettings.AMBIENCE_VOLUME);
         if (ambienceFade.releaseOld && ambienceOld != null) { ambienceOld.release(); ambienceOld = null; }
     }
 
-    static void setVolume(MediaPlayer player, int percent) {
-        float v = Math.max(0, Math.min(1, percent / 100f));
-        try { player.setVolume(v, v); } catch (IllegalStateException ignored) {}
-    }
+    void setVolume(MediaPlayer player, int percent, String key) { mix.set(player, percent / 100f, key); }
 
     void hardStopAmbience() {
         if (ambience != null) ambience.release();
         if (ambienceOld != null) ambienceOld.release();
-        ambience = ambienceOld = null; ambienceFade.set(0);
+        ambience = ambienceOld = null; ambienceFile = ""; ambienceFade.set(0);
     }
 
     void stopSoundWithTime(int kind, int frames) {
@@ -1468,7 +1576,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 musicOld = music; music = null; musicNumber = -1; musicFile = ""; musicFade.stop(frames);
             } else {
                 if (ambienceOld != null) ambienceOld.release();
-                ambienceOld = ambience; ambience = null; ambienceNumber = -1; ambienceFade.stop(frames);
+                ambienceOld = ambience; ambience = null; ambienceNumber = -1; ambienceFile = ""; ambienceFade.stop(frames);
             }
             return;
         }
@@ -1482,17 +1590,45 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         else { for (int stream : soundStreams) sounds.stop(stream); soundStreams.clear(); pendingPlay.clear(); audioScheduler.clear(); }
     }
 
+    /** Back to the title or another game loaded: silence, spoken text included. */
+    void stopAllSound() {
+        stopSound(0); stopSound(1);
+        if (sounds != null) stopSound(2);
+        if (speech != null) speech.stop();
+    }
+
+    /** Whether music may sound now: the game is in front and no other app holds the sound. */
+    boolean audible() { return !paused && (audioFocus == null || !audioFocus.lost()); }
+    void pauseTracks() { for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null && p.isPlaying()) p.pause(); }
+    void resumeTracks() { if (audible()) for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.start(); }
+
+    /** A loaded game's music (0) or ambience (1), without a fade; the player's own volume goes on top (SoundMix). */
+    void restoreTrack(int kind, SaveState.Track track) {
+        stopSound(kind);
+        if (dryRun || track.file.isEmpty()) return;
+        MediaPlayer p = new MediaPlayer();
+        try { p.setDataSource(cached(track.file).getAbsolutePath()); p.setLooping(true); p.prepare(); }
+        catch (Exception ex) { p.release(); p = null; Log.e(TAG, "Audio " + track.file, ex); record(T("Audio no disponible: ", "Audio not available: ") + track.file); }
+        if (kind == 0) { music = p; musicFile = track.file; musicNumber = track.number; musicPitch = track.pitch; musicFade.set(track.volume); }
+        else { ambience = p; ambienceFile = track.file; ambienceNumber = track.number; ambiencePitch = track.pitch; ambienceFade.set(track.volume); }
+        if (p == null) return;
+        setVolume(p, track.volume, kind == 0 ? GameSettings.MUSIC_VOLUME : GameSettings.AMBIENCE_VOLUME);
+        p.setPlaybackParams(new android.media.PlaybackParams().setSpeed(track.pitch).setPitch(track.pitch)); // starts it
+        if (audible()) p.start(); else p.pause();
+    }
+
     void playMusic(String file) {
         if (dryRun) return;
         if (music != null) { music.release(); music = null; }
         if (musicOld != null) { musicOld.release(); musicOld = null; }
         musicFade.set(100);
-        musicFile = file;
+        musicFile = file; musicNumber = -1; musicPitch = 1;
         if (file.isEmpty()) return;
         try {
             music = new MediaPlayer(); music.setDataSource(cached(file).getAbsolutePath()); music.setLooping(true); music.prepare();
-            if (!paused) music.start();
-        } catch (Exception ex) { if (music != null) music.release(); music = null; Log.e(TAG, "Audio " + file, ex); record("Audio no disponible: " + file); }
+            mix.apply(music, GameSettings.MUSIC_VOLUME);
+            if (audible()) music.start();
+        } catch (Exception ex) { if (music != null) music.release(); music = null; Log.e(TAG, "Audio " + file, ex); record(T("Audio no disponible: ", "Audio not available: ") + file); }
     }
 
     void playSound(String file, float volume, float pitch) {
@@ -1501,10 +1637,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             volume = Math.max(0, Math.min(1, volume)); pitch = Math.max(0.5f, Math.min(2, pitch));
             Integer id = soundIds.get(file);
             if (id == null) { id = sounds.load(cached(file).getAbsolutePath(), 1); soundIds.put(file, id); pendingPlay.put(id, new float[]{volume, pitch}); }
-            else if (soundsReady.contains(id)) soundStreams.add(sounds.play(id, volume, volume, 0, 0, pitch));
+            else if (soundsReady.contains(id)) soundStreams.add(mix.play(sounds, id, volume, pitch));
             else pendingPlay.put(id, new float[]{volume, pitch});
         } catch (Exception ex) {
-            Log.e(TAG, "SE " + file, ex); record("Efecto de sonido no disponible: " + file);
+            Log.e(TAG, "SE " + file, ex); record(T("Efecto de sonido no disponible: ", "Sound effect not available: ") + file);
             if (Interpreter.TRACE != null) Interpreter.TRACE.accept("SOUND no disponible " + file);
         }
     }
@@ -1522,7 +1658,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public void route(JSONObject c, Memory.Ctx ctx) throws Exception {
         if (dryRun) {
             JSONArray r = c.optJSONArray("route");
-            for (int i = 0; r != null && i < r.length(); i++) if (!ROUTE_CODES.contains(r.getJSONObject(i).getInt("code"))) throw new Interpreter.Unsupported(201, "Movimiento de ruta " + r.getJSONObject(i).getInt("code"));
+            for (int i = 0; r != null && i < r.length(); i++) if (!ROUTE_CODES.contains(r.getJSONObject(i).getInt("code"))) throw new Interpreter.Unsupported(201, T("Movimiento de ruta ", "Route movement ") + r.getJSONObject(i).getInt("code"));
             return;
         }
         // 2.22 FUN_0045d5e0 uses FUN_00452590: resolve variables before interpreting
@@ -1533,10 +1669,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 : target <= -3 && target >= -7 ? party[-3 - target] : actors.get(target);
         if (a == null) return;
         JSONArray route = c.optJSONArray("route");
-        if (route == null) throw new Interpreter.Unsupported(201, "Ruta sin datos");
+        if (route == null) throw new Interpreter.Unsupported(201, T("Ruta sin datos", "Route without data"));
         for (int i = 0; i < route.length(); i++) {
             int op = route.getJSONObject(i).getInt("code");
-            if (!ROUTE_CODES.contains(op)) throw new Interpreter.Unsupported(201, "Movimiento de ruta " + op);
+            if (!ROUTE_CODES.contains(op)) throw new Interpreter.Unsupported(201, T("Movimiento de ruta ", "Route movement ") + op);
         }
         JSONArray header = c.optJSONArray("routeHeader");
         a.forced = route; a.forcedCtx = ctx; a.forcedIndex = 0; a.forcedFlags = header != null && header.length() > 5 ? header.getInt(5) : 0; a.nextRoute = 0;
@@ -1555,7 +1691,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         int flags = a.getInt(0);
         if ((flags & 15) == 1) {
             int kind = flags >> 4 & 15;
-            if ((flags & ~0xf1) != 0 || kind > 3) { approximate(290, "Efecto de personaje " + kind + " pendiente"); return; }
+            if ((flags & ~0xf1) != 0 || kind > 3) { approximate(290, T("Efecto de personaje " + kind + " pendiente", "Character effect " + kind + " not implemented yet")); return; }
             // 2.22 FUN_00467070 resolves only argument 2 via FUN_00452590.
             // The second endpoint belongs to picture effects, not character effects.
             int target = memory.get(a.getInt(2), ctx);
@@ -1575,7 +1711,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             return;
         }
         if ((a.getInt(0) & 15) == 0) { pics.effect(a, memory, ctx, frameCount); return; }
-        approximate(290, "Efecto " + a.getInt(0) + " no aplicado");
+        approximate(290, T("Efecto " + a.getInt(0) + " no aplicado", "Effect " + a.getInt(0) + " not applied"));
     }
     void effectActor(Actor actor, int kind, JSONArray a, Memory.Ctx ctx) {
         int p1 = memory.get(a.optInt(4), ctx), p2 = memory.get(a.optInt(5), ctx), p3 = memory.get(a.optInt(6), ctx);
@@ -1595,7 +1731,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public void mapShake(int flags, int duration) {
         int type = (flags >> 8) & 15;
         if (type == 2) { shakeX.stop(); shakeY.stop(); return; }
-        if (type > 2 || (flags & ~0xfff) != 0) { approximate(280, "Opciones de sacudida 0x" + Integer.toHexString(flags)); return; }
+        if (type > 2 || (flags & ~0xfff) != 0) { approximate(280, T("Opciones de sacudida 0x", "Shake options 0x") + Integer.toHexString(flags)); return; }
         if (dryRun) return;
         (type == 1 ? shakeX : shakeY).start(flags & 15, (flags >> 4) & 15, duration);
     }
@@ -1614,7 +1750,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         int first = memory.get(9000015, ctx), next = memory.get(9000016, ctx);
         if (type == 3 && (opt & 15) == 0 && (flags & 0xf000) == 0 && (flags >>> 16) <= 4)
             return input.readMouse(flags);
-        if ((flags & ~0x1FFF) != 0) throw new Interpreter.Unsupported(123, "Variante de Input Key 0x" + Integer.toHexString(flags));
+        if ((flags & ~0x1FFF) != 0) throw new Interpreter.Unsupported(123, T("Variante de Input Key 0x", "Input Key variant 0x") + Integer.toHexString(flags));
         switch (type) {
             case 0: {
                 if ((opt & 0x10) != 0 && fired(Input.OK, wait, memory.get(9000059, ctx) == 1, first, next)) return 10;
@@ -1659,12 +1795,12 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             default: {
                 // Mouse: the touch screen acts as the mouse (taps are left clicks).
                 switch (opt & 15) {
-                    // Click state: Left-Click 20, Right-Click 21 (editor text "Mouse: Left-Click (20) Right-Click (21)").
-                    case 0: return (opt & 0x10) != 0 && input.mouseNow ? 20 : 0;
+                    // Click state: Left-Click 20, Right-Click 21 (editor text "Mouse: Left-Click (20) Right-Click (21)"), middle 22.
+                    case 0: return input.readMouse(opt);
                     case 1: return input.mouseX;
                     case 2: return input.mouseY;
                     case 3: return 0;
-                    default: throw new Interpreter.Unsupported(123, "Variante de ratón " + (opt & 15));
+                    default: throw new Interpreter.Unsupported(123, T("Variante de ratón ", "Mouse variant ") + (opt & 15));
                 }
             }
         }
@@ -1680,11 +1816,11 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     }
 
     @Override public void autoInput(int flags, int keyCode) {
-        if (!input.automatic(flags, keyCode)) approximate(125, "Entrada automática de ratón");
+        if (!input.automatic(flags, keyCode)) approximate(125, T("Entrada automática de ratón", "Automatic mouse input"));
     }
 
     @Override public void inputToggle(int flags, int keyCode) throws Interpreter.Unsupported {
-        if (!input.toggle(flags, keyCode)) throw new Interpreter.Unsupported(126, "Variante de activar/desactivar entrada 0x" + Integer.toHexString(flags));
+        if (!input.toggle(flags, keyCode)) throw new Interpreter.Unsupported(126, T("Variante de activar/desactivar entrada 0x", "Input enable/disable variant 0x") + Integer.toHexString(flags));
     }
 
     long dirPressFrame, dirNextReport, dirReportFrame = -1;
@@ -1720,7 +1856,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public void reserve(int ceId) { if (!dryRun) reserved.add(ceId); }
     @Override public void returnToTitle() { if (!dryRun) handler.post(this::restart); }
     @Override public void endGame() { if (!dryRun) handler.post(this::finish); }
-    @Override public void approximate(int code, String reason) { record("Aproximado: comando " + code + " · " + reason); }
+    @Override public void approximate(int code, String reason) { record(T("Aproximado: comando ", "Approximated: command ") + code + " · " + reason); }
 
     File saveRoot() {
         return dryRun ? new File(getCacheDir(), "validation-saves") : gameDir != null ? new File(gameDir, "saves") : new File(getFilesDir(), "saves/" + getPackageName());
@@ -1851,8 +1987,31 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         snap.getJSONObject("numbers").put("9000029", system(29)).put("9000030", system(30));
         snap.put("state", new JSONObject().put("map", mapId).put("x", hero.x).put("y", hero.y).put("direction", hero.direction)
             .put("bgm", musicFile).put("heroGraphic", heroGraphic).put("pictures", pics.snapshot()));
-        file.getParentFile().mkdirs();
-        java.nio.file.Files.write(file.toPath(), snap.toString().getBytes("UTF-8"));
+        saveState().writeTo(snap.getJSONObject("state"));
+        try { SaveFile.replace(file, snap.toString().getBytes("UTF-8")); }
+        catch (IOException e) { saveFailed(file, e); }
+    }
+
+    SaveState saveState() {
+        SaveState s = new SaveState();
+        s.music = new SaveState.Track(musicFile, musicNumber, musicFade.volume, musicPitch);
+        s.ambience = new SaveState.Track(ambienceFile, ambienceNumber, ambienceFade.volume, ambiencePitch);
+        s.tone = new int[3];
+        for (int i = 0; i < 3; i++) s.tone[i] = Math.round(screenTone.tone(i, Long.MAX_VALUE)); // the end of a change under way, as pictures
+        s.followers.addAll(followers); s.remembered.addAll(savedParty);
+        s.together = partyFlag3; s.following = partyFlag9;
+        return s;
+    }
+
+    /** The file keeps the previous save. The event goes on, but the player must know before leaving the game. */
+    void saveFailed(File file, IOException e) {
+        Log.e(TAG, "Save", e);
+        record(T("Partida no guardada: ", "Game not saved: ") + file.getName());
+        if (uiBlocked || sheet == null) return;
+        uiBlocked = true;
+        sheet.show(WebSheet.notice("error", T("No se pudo guardar la partida", "The game could not be saved"),
+            T("La partida anterior de ese archivo sigue intacta. Comprueba el espacio libre del dispositivo y vuelve a guardar.", "The previous save in that file is intact. Check the free space on the device and save again."),
+            file.getName() + "\n" + e, T("ok|Cerrar|primary", "ok|Close|primary")), a -> { uiBlocked = false; immersive(); });
     }
 
     /** Applied after the current frame: replaces variables, the changeable DB and the position. */
@@ -1867,7 +2026,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                     // Fade from the screen the load was chosen on into the loaded game (PC shows a fade; duration unmeasured).
                     frozenScreen = before; transition.prepare();
                     transition.start(frameCount, LOAD_TRANSITION_FRAMES, false, false);
-                    approximate(220, "Transición al cargar sin medir en el PC");
+                    approximate(220, T("Transición al cargar sin medir en el PC", "Transition on load not measured on the PC"));
                 }
                 scheduler.reset(false);
                 memory.restore(snap);
@@ -1882,9 +2041,16 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 JSONObject st = snap.optJSONObject("state");
                 if (st != null) {
                     hero.x = st.optInt("x"); hero.y = st.optInt("y"); hero.direction = st.optInt("direction", 2);
-                    heroGraphic = st.optString("heroGraphic", heroGraphic); followers.clear();
+                    heroGraphic = st.optString("heroGraphic", heroGraphic);
+                    SaveState saved = SaveState.read(st);
+                    followers.addAll(saved.followers); savedParty.addAll(saved.remembered);
+                    partyFlag3 = saved.together; partyFlag9 = saved.following;
+                    gatherParty();
                     loadMap(st.optInt("map"));
-                    if (!st.optString("bgm").equals(musicFile)) playMusic(st.optString("bgm"));
+                    if (saved.music != null) restoreTrack(0, saved.music);
+                    else if (!st.optString("bgm").equals(musicFile)) playMusic(st.optString("bgm"));
+                    if (saved.ambience != null) restoreTrack(1, saved.ambience);
+                    if (saved.tone != null) screenTone.command(saved.tone[0] | saved.tone[1] << 8 | saved.tone[2] << 16, 0, frameCount - 1);
                     pics.restore(st.optJSONArray("pictures"), frameCount);
                 }
             } catch (Exception e) { fatal(e); }
@@ -1975,7 +2141,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             case 8: for (int k = 0; k < members.size(); k++) members.set(k, k < savedParty.size() ? savedParty.get(k) : ""); break;
             case 9: partyFlag9 = true; return;
             case 10: partyFlag9 = false; return;
-            default: approximate(270, "Operación especial de grupo " + sub); return;
+            default: approximate(270, T("Operación especial de grupo ", "Special party operation ") + sub); return;
         }
         heroGraphic = members.get(0);
         followers.clear();
@@ -1999,7 +2165,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public void overwriteChips(int layer, int x, int y, int width, int height, int raw, int chip) throws Exception {
         if (dryRun || map == null) return;
         if (!chips.overwrite(layer, x, y, width, height, raw, chip))
-            throw new Interpreter.Unsupported(242, "Autotile " + chip + " (uniones con vecinos sin medir)");
+            throw new Interpreter.Unsupported(242, "Autotile " + chip + T(" (uniones con vecinos sin medir)", " (joins with neighbours not measured)"));
     }
 
     @Override public int positionInfo(int x, int y, int item, boolean precise) {
@@ -2044,7 +2210,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             case 27: return (int) Math.floor(my * 2 / TS);
             case 28: case 29: return pics.topAt(x, y, frameCount, ui, item == 28);
             default:
-                if (item >= 30) approximate(124, "Color de píxel en pantalla " + item);
+                if (item >= 30) approximate(124, T("Color de píxel en pantalla ", "Screen pixel colour ") + item);
                 return 0;
         }
     }
@@ -2078,10 +2244,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (dryRun || game == null) return;
         File file = proFile(path);
         Bitmap shot = game.captureGameScreen();
-        if (file == null || shot == null) { approximate(1000, "Captura fuera de Save: " + path); return; }
+        if (file == null || shot == null) { approximate(1000, T("Captura fuera de Save: ", "Screenshot outside Save: ") + path); return; }
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
             shot.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, png ? 100 : 85, out);
-        } catch (Exception e) { record("Captura no guardada: " + path + " · " + e); }
+        } catch (Exception e) { record(T("Captura no guardada: ", "Screenshot not saved: ") + path + " · " + e); }
         // Pictures showing this file switch to the new shot (manual): the cached copy goes.
         String name = file.getName().toLowerCase(Locale.ROOT);
         for (String key : images.snapshot().keySet()) if (key.replace('\\', '/').toLowerCase(Locale.ROOT).endsWith("/" + name)) images.remove(key);
@@ -2091,16 +2257,16 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public void fileCommand(int sub, String path, String other) {
         if (dryRun) return;
         File file = proFile(path);
-        if (file == null) { approximate(1000, "Operación de archivo fuera de Save: " + path); return; }
+        if (file == null) { approximate(1000, T("Operación de archivo fuera de Save: ", "File operation outside Save: ") + path); return; }
         try {
             if (sub == 1) file.mkdirs();
             else if (sub == 3) file.delete();
             else {
                 File to = proFile(other);
-                if (to == null) { approximate(1000, "Copia fuera de Save: " + other); return; }
+                if (to == null) { approximate(1000, T("Copia fuera de Save: ", "Copy outside Save: ") + other); return; }
                 java.nio.file.Files.copy(file.toPath(), to.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (Exception e) { record("Operación de archivo " + sub + " fallida: " + path + " · " + e); }
+        } catch (Exception e) { record(T("Operación de archivo " + sub + " fallida: ", "File operation " + sub + " failed: ") + path + " · " + e); }
     }
 
     /** 1000 sub-command 5: nothing updates (drawing included) until this time (uptime ms). */
@@ -2151,7 +2317,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             String text = decodeGameText(bytes);
             if (Interpreter.TRACE != null) Interpreter.TRACE.accept("FILE " + p + " " + bytes.length + " bytes");
             return text.startsWith("\uFEFF") ? text.substring(1) : text;
-        } catch (Exception e) { record("Archivo de texto no disponible: " + path); return null; }
+        } catch (Exception e) { record(T("Archivo de texto no disponible: ", "Text file not available: ") + path); return null; }
     }
 
     /** Game.dat without a version number is WOLF 2.0x (Misao); 2.20 and later store it. */
@@ -2166,7 +2332,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             File target = saveFile(path.replace('\\', '/'));
             target.getParentFile().mkdirs();
             java.nio.file.Files.write(target.toPath(), encodeGameText(content));
-        } catch (Exception e) { record("No se pudo exportar: " + path); }
+        } catch (Exception e) { record(T("No se pudo exportar: ", "Could not export: ") + path); }
     }
 
     /** Files directly inside a Data folder, one per line, from the game's file inventory. */
@@ -2196,10 +2362,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             case 4: return ambience == null ? 0 : ambience.getCurrentPosition();
             case 5: return music == null ? 0 : music.getDuration();
             case 6: return ambience == null ? 0 : ambience.getDuration();
-            // Mouse buttons (2.22 FUN_00458580): left (7) is the finger on the game: 2 just pressed, 1 held, 0 up.
-            // Right (8) and middle (9) do not exist on a touch screen; 10-12 (DAT_00a14640..48) are not specified yet.
-            case 7: return input.mouseButton();
-            case 8: case 9: case 10: case 11: case 12: return 0;
+            // Mouse buttons (2.22 FUN_00458580): left (7), right (8) and middle (9): 2 just pressed, 1 held, 0 up.
+            // 10-12 (DAT_00a14640..48) are not specified yet.
+            case 7: case 8: case 9: return input.mouseButton(item - 7);
+            case 10: case 11: case 12: return 0;
             case 13: return -1;
             case 14: return ctx.eventId;
             case 15: return mapW;
@@ -2209,7 +2375,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             // GamePro 3.717 and 3.738 with no gamepad: -1. Aika reads it after
             // "Initialize the gamepad" (0 -> Xbox buttons, 1 -> other pad); a physical pad on the phone is not measured.
             case 27: return -1;
-            default: warn("Información «Otros» " + item); return 0;
+            default: warn(T("Información «Otros» ", "\"Other\" information ") + item); return 0;
         }
     }
 
@@ -2227,7 +2393,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             case 4: return 0;
             case 5: return a.page == null ? 0 : a.page.optInt("shadow");
             case 6: return a.direction;
-            default: warn("Información de evento " + item); return 0;
+            default: warn(T("Información de evento ", "Event information ") + item); return 0;
         }
     }
 
@@ -2240,7 +2406,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             case 2: a.x = value; a.oldX = a.x; break;
             case 3: a.y = value; a.oldY = a.y; break;
             case 6: a.direction = value; break;
-            default: warn("Escritura de información de evento " + item);
+            default: warn(T("Escritura de información de evento ", "Write of event information ") + item);
         }
     }
 
@@ -2286,10 +2452,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 return new SpriteLayout(file, config.optInt("animationPatterns", 3),
                         config.optInt("spriteDirections", 8)).patternIndex(pose(a), walking);
             }
-            default: warn("Información de personaje " + item); return 0;
+            default: warn(T("Información de personaje ", "Character information ") + item); return 0;
         }
     }
-    @Override public void warn(String key) { record("Aproximado: " + key); }
+    @Override public void warn(String key) { record(T("Aproximado: ", "Approximated: ") + key); }
 
     long playStart = SystemClock.uptimeMillis();
 
@@ -2325,7 +2491,9 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             case 116: return oldEngine() ? -1 : SW;
             case 117: return oldEngine() ? -1 : SH;
             case 118: return oldEngine() ? -1 : TS;
-            case 119: return "wolf2".equals(config.optString("formatFamily")) ? -1 : 1;
+            // Basic screen magnification (official 3.396 changelog): 2 for 320x240, shown doubled, otherwise 1. The base system
+            // multiplies its \\ax columns by it.
+            case 119: return "wolf2".equals(config.optString("formatFamily")) ? -1 : choiceScale();
             case 143: return 0;
             case 155: return config.optInt("moveDirections", 8);
             case 156: return halfStep ? 0 : 1;
@@ -2362,6 +2530,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public void direction(int dx, int dy) {
         heldX = dx; heldY = dy;
         dirPressFrame = dirNextReport = frameCount + 1; // next logic frame reports the press
+        // A press shorter than a logic frame still counts once, as for the other buttons.
+        if (choiceItems == null) input.latched |= (dy > 0 ? Input.DOWN : 0) | (dx < 0 ? Input.LEFT : 0) | (dx > 0 ? Input.RIGHT : 0) | (dy < 0 ? Input.UP : 0);
         if (choiceItems != null && dy == 0 && dx != 0 && choiceOwner != null
                 && (choiceOwner.choiceKeys & (dx < 0 ? 0x100 : 0x200)) != 0) {
             // 2.22 FUN_004c35c0: row 98/99 (+2 = 100/101) with the same sound as Cancel (DAT_00a18a60).
@@ -2419,56 +2589,149 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     /** On-screen Menu button: WOLF base systems open their menu with the Cancel key (X/Esc on PC). */
     @Override public void menu() { cancel(); }
 
-    @Override public void drag(float x, float y) {
-        float[] p = game.toGame(x, y);
-        if (p != null) { input.mouseX = Math.round(p[0]); input.mouseY = Math.round(p[1]); }
+    @Override public void sub() { input.latched |= Input.SUB; }
+    boolean fastForward;
+    @Override public void fastForward(boolean on) { fastForward = on; }
+
+    /** Releases every held input: pause, focus loss, a screen opening. */
+    void releaseInputs() {
+        if (pad != null) pad.reset();
+        axes.reset();
+        hardware.clear();
+        heldX = heldY = hardwareHeld = 0;
+        input.keysHeld.clear();
+        fastForward = false;
     }
-    @Override public void release() { input.mouseHeld = false; }
+
+    @Override public void drag(float x, float y) { mouseAt(x, y); }
+    @Override public void release() { input.mouseRelease(0); }
+
+    @Override public boolean mouseAt(float x, float y) {
+        float[] p = game.toGame(x, y);
+        if (p == null) return false;
+        input.mouseX = Math.round(p[0]); input.mouseY = Math.round(p[1]); input.mouseSeen = true;
+        return true;
+    }
+
+    /** Exact cursor of the trackpad (input keeps whole pixels), from the middle of the screen. */
+    float cursorX, cursorY;
+    @Override public void mouseMove(float dx, float dy) {
+        if (!input.mouseSeen) { input.mouseX = SW / 2; input.mouseY = SH / 2; input.mouseSeen = true; }
+        if (Math.round(cursorX) != input.mouseX) cursorX = input.mouseX;
+        if (Math.round(cursorY) != input.mouseY) cursorY = input.mouseY;
+        cursorX = Math.max(0, Math.min(SW - 1, cursorX + dx * 1.25f / game.scale));
+        cursorY = Math.max(0, Math.min(SH - 1, cursorY + dy * 1.25f / game.scaleY));
+        input.mouseX = Math.round(cursorX); input.mouseY = Math.round(cursorY);
+    }
+
+    long rightClickAt = -1000;
+    @Override public void mouseButton(int button, boolean down) {
+        if (!down) { input.mouseRelease(button); return; }
+        if (button == 1) rightClickAt = SystemClock.uptimeMillis();
+        mouseMove(0, 0); // a first click without a position is in the middle
+        if (button == 0) leftDown(input.mouseX, input.mouseY); else input.mousePress(button);
+    }
+
+    /** Editor: the panel for a new button, or on its hidden controls; the editor goes on afterwards. */
+    @Override public void pickControl(boolean hidden) {
+        if (uiBlocked || sheet == null) return;
+        if (!hidden && !pad.canAdd()) { sheet.toast(T("Ya hay " + PadButtons.LIMIT + " botones, el máximo", "There are already " + PadButtons.LIMIT + " buttons, the maximum")); return; }
+        uiBlocked = true;
+        sheet.show(pad.picker(hidden), a -> {
+            if (!a.optBoolean("closed")) return;
+            uiBlocked = false;
+            String id = a.optString("id");
+            if (id.startsWith(PadSheets.SHOW)) pad.showControl(id.substring(PadSheets.SHOW.length()));
+            else if (pad.canAdd()) pad.addButton(id); // "__dismiss" is no action
+            immersive();
+        });
+    }
 
     @Override public void tap(float x, float y) {
         float[] p = game.toGame(x, y);
         if (p == null) return;
-        input.mouseX = Math.round(p[0]); input.mouseY = Math.round(p[1]); input.mouseLatched = true; input.mouseSeen = true; input.mouseHeld = true;
+        input.mouseX = Math.round(p[0]); input.mouseY = Math.round(p[1]); input.mouseSeen = true;
+        leftDown(p[0], p[1]);
+    }
+
+    /** Left button down at a game pixel: the engine's own choices and messages take it too. */
+    void leftDown(float x, float y) {
+        input.mousePress(0);
         if (choiceItems != null) {
             RectF r = choiceRect();
-            int i = (int) Math.floor((p[1] - r.top - choiceTextTop()) / ui.line);
-            if (r.contains(p[0], p[1]) && i >= 0 && i < choiceItems.length) choose(i);
+            int i = (int) Math.floor((y - r.top - choiceTextTop()) / ui.line);
+            if (r.contains(x, y) && i >= 0 && i < choiceItems.length) choose(i);
             return;
         }
         if (message != null) advanceMessage();
     }
 
+    final GamepadAxes axes = new GamepadAxes();
+    @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (game == null || !e.isFromSource(InputDevice.SOURCE_JOYSTICK) || e.getActionMasked() != MotionEvent.ACTION_MOVE) return super.onGenericMotionEvent(e);
+        if (sheet != null && sheet.isShowing()) { axes.reset(); return super.onGenericMotionEvent(e); }
+        if (axes.update(e.getAxisValue(MotionEvent.AXIS_HAT_X), e.getAxisValue(MotionEvent.AXIS_HAT_Y), e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y)))
+            direction(axes.dx, axes.dy);
+        return true;
+    }
+
     @Override public boolean onKeyDown(int key, KeyEvent e) {
+        // A mouse's right button may also arrive as Back: it neither leaves the game nor closes a screen.
+        if (key == KeyEvent.KEYCODE_BACK && (e.isFromSource(InputDevice.SOURCE_MOUSE) || SystemClock.uptimeMillis() - rightClickAt < 400)) return true;
         if (game == null) return super.onKeyDown(key, e); // still loading
         if (sheet != null && sheet.isShowing()) {
-            if (key == KeyEvent.KEYCODE_BACK) { if (!sheet.back()) sheet.hide(); return true; }
+            if (key == KeyEvent.KEYCODE_BACK) { if (!sheet.back()) onBackPressed(); return true; } // false: only a toast is up
             return super.onKeyDown(key, e);
         }
-        if (e.getRepeatCount() > 0 && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) return true;
-        switch (key) {
-            case KeyEvent.KEYCODE_DPAD_LEFT: direction(-1, 0); return true;
-            case KeyEvent.KEYCODE_DPAD_RIGHT: direction(1, 0); return true;
-            case KeyEvent.KEYCODE_DPAD_UP: direction(0, -1); return true;
-            case KeyEvent.KEYCODE_DPAD_DOWN: direction(0, 1); return true;
-            case KeyEvent.KEYCODE_Z: case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_SPACE: case KeyEvent.KEYCODE_BUTTON_A: hardwareHeld |= Input.OK; confirm(); return true;
-            case KeyEvent.KEYCODE_X: case KeyEvent.KEYCODE_ESCAPE: case KeyEvent.KEYCODE_BUTTON_B: hardwareHeld |= Input.CANCEL; cancel(); return true;
-            case KeyEvent.KEYCODE_SHIFT_LEFT: case KeyEvent.KEYCODE_SHIFT_RIGHT: case KeyEvent.KEYCODE_BUTTON_X: hardwareHeld |= Input.SUB; input.latched |= Input.SUB; return true;
-            default: {
-                int wolf = WolfKeys.fromAndroid(key); // physical keyboard: letters, digits, F1-F12 as WOLF key codes
-                if (wolf != 0) { input.keysHeld.add(wolf); input.keysTapped.add(wolf); return true; }
-                return super.onKeyDown(key, e);
-            }
+        int d = HardwareKeys.direction(key), basic = HardwareKeys.basic(key), wolf = WolfKeys.fromAndroid(key);
+        hardware.down(key);
+        hardwareHeld = hardware.basicHeld();
+        // Also as a key code of its own (letters, digits, F1-F12, Ctrl, numpad...).
+        if (wolf != 0) { input.keysHeld.add(wolf); if (e.getRepeatCount() == 0) input.keysTapped.add(wolf); }
+        if (d != 0) { if (e.getRepeatCount() == 0) hardwareDirection(); return true; }
+        switch (basic) {
+            case Input.OK: confirm(); return true;
+            case Input.CANCEL: cancel(); return true;
+            case Input.SUB: input.latched |= Input.SUB; return true;
         }
+        if (key == KeyEvent.KEYCODE_BUTTON_Y || key == KeyEvent.KEYCODE_BUTTON_START) { if (e.getRepeatCount() == 0) menu(); return true; }
+        return wolf != 0 || super.onKeyDown(key, e);
+    }
+
+    final HardwareKeys hardware = new HardwareKeys();
+    private void hardwareDirection() {
+        int d = hardware.directionHeld();
+        direction(d == Input.LEFT ? -1 : d == Input.RIGHT ? 1 : 0, d == Input.UP ? -1 : d == Input.DOWN ? 1 : 0);
     }
 
     @Override public boolean onKeyUp(int key, KeyEvent e) {
-        if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN) { heldX = heldY = 0; return true; }
-        if (key == KeyEvent.KEYCODE_Z || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_SPACE || key == KeyEvent.KEYCODE_BUTTON_A) { hardwareHeld &= ~Input.OK; return true; }
-        if (key == KeyEvent.KEYCODE_X || key == KeyEvent.KEYCODE_ESCAPE || key == KeyEvent.KEYCODE_BUTTON_B) { hardwareHeld &= ~Input.CANCEL; return true; }
-        if (key == KeyEvent.KEYCODE_SHIFT_LEFT || key == KeyEvent.KEYCODE_SHIFT_RIGHT || key == KeyEvent.KEYCODE_BUTTON_X) { hardwareHeld &= ~Input.SUB; return true; }
-        int wolf = WolfKeys.fromAndroid(key);
-        if (wolf != 0) { input.keysHeld.remove(wolf); return true; }
+        int wolf = WolfKeys.fromAndroid(key), before = hardware.directionHeld();
+        hardware.up(key);
+        hardwareHeld = hardware.basicHeld();
+        if (wolf != 0) input.keysHeld.remove(wolf);
+        if (HardwareKeys.direction(key) != 0) { if (hardware.directionHeld() != before) hardwareDirection(); return true; }
+        if (HardwareKeys.basic(key) != 0 || wolf != 0 || key == KeyEvent.KEYCODE_BUTTON_Y || key == KeyEvent.KEYCODE_BUTTON_START) return true;
         return super.onKeyUp(key, e);
+    }
+
+    /**
+     * Back button or gesture with no screen up: the options, never the end of the game (progress would be lost). The
+     * manifest does not opt in to OnBackInvokedCallback, so the gesture arrives here on every Android version.
+     */
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (game == null || sheet == null) super.onBackPressed(); // still loading
+        else if (pad.editing()) { pad.finishEditing(); game.invalidate(); }
+        else options();
+    }
+
+    void confirmExit() {
+        uiBlocked = true;
+        sheet.show(WebSheet.notice("warning", T("¿Salir del juego?", "Exit the game?"), T("Se perderá el progreso desde la última vez que guardaste.", "Progress since your last save will be lost."),
+            null, T("cancel|Seguir jugando|ghost", "cancel|Keep playing|ghost"), T("exit|Salir|danger", "exit|Exit|danger")), a -> {
+            uiBlocked = false;
+            if ("exit".equals(a.optString("id"))) finish(); else immersive();
+        });
     }
 
     // ---------------------------------------------------------------- movement and triggers
@@ -2706,7 +2969,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                     if (route.length() == 0) continue;
                     if (a.routeIndex >= route.length()) { if ((a.page.getInt("routeFlags") & 1) != 0) a.routeIndex = 0; else a.routeStopped = true; continue; }
                     JSONObject r = route.getJSONObject(a.routeIndex);
-                    if (!ROUTE_CODES.contains(r.getInt("code"))) { a.routeStopped = true; record("Detenido: ruta de NPC " + r.getInt("code")); continue; }
+                    if (!ROUTE_CODES.contains(r.getInt("code"))) { a.routeStopped = true; record(T("Detenido: ruta de NPC ", "Stopped: NPC route ") + r.getInt("code")); continue; }
                     if (routeOp(a, r, now, true)) a.routeIndex++;
                 } else if (mode == 2) {
                     int action = RouteDirections.autonomous(memory.random);
@@ -2812,7 +3075,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             case 48: a.full = false; return true;
             case 49: a.full = true; return true;
             case 50: case 51: case 52: a.pattern = code - 50; return true;
-            case 56: case 57: a.pattern = code - 53; approximate(201, "Patrón de animación " + (code - 52) + " (hojas de 5 patrones)"); return true;
+            case 56: case 57: a.pattern = code - 53; approximate(201, T("Patrón de animación " + (code - 52) + " (hojas de 5 patrones)", "Animation pattern " + (code - 52) + " (sheets of 5 patterns)")); return true;
             case 58: a.height = memory.get(args.optInt(0), argCtx); return true;
             case 55: { Memory.Ctx ctx = eventCtx(a.id); int v = args.optInt(0); memory.set(v, memory.get(v, ctx) + args.optInt(1), ctx); return true; }
             case 53: case 54: {
@@ -2832,7 +3095,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 step(a, st[0], st[1], now);
                 return true;
             }
-            default: throw new Interpreter.Unsupported(201, "Movimiento de ruta " + code);
+            default: throw new Interpreter.Unsupported(201, T("Movimiento de ruta ", "Route movement ") + code);
         }
         if (dx == 0 && dy == 0) return true;
         faceStep(a,dx,dy);
@@ -2931,44 +3194,61 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     }
 
     void options() { options(false); }
-    void options(boolean toolsTab) {
+    void options(boolean toolsTab) { options(toolsTab ? "tools" : null); }
+    /** tab: the id of the section shown first (null: the first one). */
+    void options(String tab) {
         if (uiBlocked || sheet == null) return;
         uiBlocked = true;
-        pad.reset();
-        heldX = heldY = hardwareHeld = 0;
+        releaseInputs();
+        settings.refresh(); // the library's settings change the values for all games
         JSONObject menu = WebSheet.gameOptions(gameName(), compatibility.sys115, engineVersion(),
             WebSheet.section(T("Partida", "Game"),
-                WebSheet.choice("speed", "fast", T("Velocidad", "Speed"), T("Acelera textos, animaciones y combates", "Speeds up text, animations and battles"), String.valueOf(speed), "1|1×", "2|2×", "4|4×"),
-                WebSheet.item("screenshot", "camera", T("Captura de pantalla", "Screenshot"), T("Se guarda en Imágenes › Wolfrium", "Saved to Pictures › Wolfrium")),
-                danger(WebSheet.item("title", "home", T("Volver al título", "Back to title"), null))),
-            WebSheet.section(T("Pantalla", "Display"),
-                WebSheet.choice("scale", "screen", T("Escala", "Scale"), null, display.getString("scale", "fit"), T("fit|Ajustar", "fit|Fit"), T("integer|Píxel exacto", "integer|Pixel-exact"), T("stretch|Estirar", "stretch|Stretch")),
-                WebSheet.choice("filter", "sparkle", T("Filtro", "Filter"), null, display.getBoolean("smooth", false) ? "smooth" : "sharp", T("sharp|Nítido", "sharp|Sharp"), T("smooth|Suavizado", "smooth|Smooth"))),
+                settingsMenu.speed(),
+                settingsMenu.playerVersion("wolf3".equals(config.optString("formatFamily"))),
+                WebSheet.item("screenshot", "camera", T("Captura de pantalla", "Screenshot"), T("Se guarda en ", "Saved to ") + screenshotPlace()),
+                danger(WebSheet.item("title", "home", T("Volver al título", "Back to title"), null)),
+                danger(WebSheet.item("exit", "exit", T("Salir del juego", "Exit game"), null))),
+            WebSheet.named("display", settingsMenu.display()),
+            settingsMenu.text(),
+            settingsMenu.sound(),
             WebSheet.section(T("Controles", "Controls"),
                 WebSheet.choice("style", "palette", T("Estilo", "Style"), null, "mando".equals(pad.style()) ? "mando" : "lemuroid", "mando|Xbox 360", T("lemuroid|Contorno", "lemuroid|Outline")),
                 WebSheet.choice("opacity", "opacity", T("Opacidad", "Opacity"), null, String.valueOf(pad.opacity()), "25|25 %", "50|50 %", "75|75 %", "100|100 %"),
                 WebSheet.toggle("vibrate", "vibrate", T("Vibración", "Vibration"), T("Al pulsar los botones", "On button press"), display.getBoolean("vibrate", false)),
-                WebSheet.item("edit", "gamepad", T("Editar controles", "Edit controls"), T("Mover y cambiar el tamaño de los botones", "Move and resize the buttons"))),
-            WebSheet.section(T("Herramientas", "Tools"),
+                WebSheet.item("edit", "gamepad", T("Editar controles", "Edit controls"), T("Añadir, mover, cambiar de tamaño y ocultar botones", "Add, move, resize and hide buttons")),
+                WebSheet.item("shareButtons", "gamepad", T("Usar estos botones en todos los juegos", "Use these buttons in every game"), T("Los juegos con botones propios los conservan", "Games with buttons of their own keep them")),
+                WebSheet.choice("touch", "screen", T("Pantalla táctil", "Touch screen"), T("Qué hacen los dedos sobre el juego", "What fingers on the game do"), pad.touchMode(), T("direct|Directa", "direct|Direct"), "trackpad|Trackpad", T("gestures|Gestos", "gestures|Gestures"), T("off|No", "off|Off")),
+                WebSheet.toggle("cursor", "sparkle", T("Mostrar cursor", "Show cursor"), T("En el modo trackpad se ve siempre", "Always shown in trackpad mode"), pad.cursorOn())),
+            WebSheet.section("Plugins", pluginItems()),
+            WebSheet.named("tools", WebSheet.section(T("Herramientas", "Tools"),
                 WebSheet.item("map", "map", T("Explorar mapa", "Explore map"), null),
-                counted(WebSheet.item("issues", "shield", T("Estado de compatibilidad", "Compatibility status"), null), issues.size())));
-        if (toolsTab) try { menu.put("initialTab", 3); } catch (org.json.JSONException ignored) {}
+                counted(WebSheet.item("issues", "shield", T("Estado de compatibilidad", "Compatibility status"), null), issues.size()))));
+        WebSheet.openTab(menu, tab);
         WebSheet.image(menu, WebSheet.gameImage(this, gameDir));
         sheet.show(menu, a -> {
             String id = a.optString("id"), value = a.optString("value");
+            if (id.startsWith("plugin:") && !a.optBoolean("closed")) {
+                if (!new PluginStore(gameDir).setEnabled(id.substring(7), a.optBoolean("value"))) sheet.toast(T("No se pudo guardar el cambio", "The change could not be saved"));
+                return;
+            }
             switch (id) {
-                case "speed": speed = Integer.parseInt(value); display.edit().putInt("speed", speed).apply(); return;
-                case "scale": display.edit().putString("scale", value).apply(); game.relayout(); return;
-                case "filter": display.edit().putBoolean("smooth", "smooth".equals(value)).apply(); game.applyFilter(); return;
+                case "scope": case "speed": case "playerVersion": case "scale": case "filter": case "position": case "brightness": case "contrast":
+                case "saturation": case "scanlines": case "fps": case "font": case "textSize": case "lineSpacing": case "letterSpacing":
+                case "textShadow": case "musicVolume": case "ambienceVolume": case "soundVolume": settingsMenu.change(id, a.opt("value")); return;
                 case "style": pad.setStyle(value); return;
                 case "opacity": pad.setOpacity(Integer.parseInt(value)); return;
                 case "vibrate": display.edit().putBoolean("vibrate", a.optBoolean("value")).apply(); return;
+                case "touch": pad.setTouchMode(value); return;
+                case "cursor": pad.setCursor(a.optBoolean("value")); return;
             }
             if (!a.optBoolean("closed")) return;
             uiBlocked = false;
             switch (id) {
+                case "reset": settingsMenu.reset(); options("display"); break;
                 case "title": restart(); break;
+                case "exit": confirmExit(); break;
                 case "edit": heldX = heldY = 0; pad.startEditing(); break;
+                case "shareButtons": pad.shareButtons(); sheet.toast(T("Botones guardados para todos los juegos", "Buttons saved for every game")); break;
                 case "screenshot": handler.postDelayed(this::screenshot, 250); break;
                 case "map": chooseMap(); break;
                 case "issues": showIssues(); break;
@@ -2977,16 +3257,32 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         });
     }
 
+    /** One switch per installed plugin. They are read again here because the player may have changed them in this session. */
+    JSONObject[] pluginItems() {
+        if (plugins.isEmpty()) return new JSONObject[]{WebSheet.note("plugin:none", T("Este juego no tiene plugins. Se instalan desde la biblioteca, en el menú del juego.", "This game has no plugins. They are installed from the library, in the game's menu."))};
+        java.util.Set<String> off = new PluginStore(gameDir).disabled();
+        ArrayList<JSONObject> items = new ArrayList<>();
+        items.add(WebSheet.note("plugin:note", T("Los cambios se aplican al volver a abrir el juego.", "Changes apply the next time the game is opened.")));
+        for (PluginStore.Installed p : plugins)
+            items.add(WebSheet.toggle("plugin:" + p.manifest.id, "plugin", p.manifest.name, p.manifest.detail(), !off.contains(p.manifest.id)));
+        return items.toArray(new JSONObject[0]);
+    }
+
     static JSONObject danger(JSONObject item) { try { item.put("style", "danger"); } catch (Exception ignored) {} return item; }
     static JSONObject counted(JSONObject item, int n) { try { item.put("count", n); } catch (Exception ignored) {} return item; }
 
-    /** Saves the game screen (without the touch controls) to Pictures/Wolfrium. */
+    /** Where screenshot() writes: the gallery, or before Android 10 the app's own folder. */
+    String screenshotPlace() {
+        return Build.VERSION.SDK_INT >= 29 ? T("Imágenes › Wolfrium", "Pictures › Wolfrium") : "Android/data/" + getPackageName() + "/files/Pictures/Wolfrium";
+    }
+
+    /** Saves the game screen (without the touch controls) to {@link #screenshotPlace}. */
     void screenshot() {
         try {
             Bitmap full = game.captureScene();
-            if (full == null) throw new IllegalStateException("sin pantalla");
-            int x = Math.max(0, Math.round(game.offsetX)), y = Math.max(0, Math.round(game.offsetY));
-            Bitmap shot = Bitmap.createBitmap(full, x, y, Math.min(full.getWidth() - x, Math.round(SW * game.scale)), Math.min(full.getHeight() - y, Math.round(SH * game.scaleY)));
+            if (full == null) throw new IllegalStateException("No screen");
+            int[] r = game.place.crop(); // the visible picture
+            Bitmap shot = Bitmap.createBitmap(full, r[0], r[1], r[2], r[3]);
             if (shot != full) full.recycle();
             String name = "Wolfrium_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(new java.util.Date()) + ".png";
             if (Build.VERSION.SDK_INT >= 29) {
@@ -3002,8 +3298,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 try (java.io.OutputStream out = new java.io.FileOutputStream(new File(dir, name))) { shot.compress(Bitmap.CompressFormat.PNG, 100, out); }
             }
             shot.recycle();
-            sheet.toast(T("Captura guardada en Imágenes › Wolfrium", "Screenshot saved to Pictures › Wolfrium"));
-        } catch (Exception e) { Log.e(TAG, "Screenshot", e); sheet.toast("No se pudo guardar la captura"); }
+            sheet.toast(T("Captura guardada en ", "Screenshot saved to ") + screenshotPlace());
+        } catch (Exception e) { Log.e(TAG, "Screenshot", e); sheet.toast(T("No se pudo guardar la captura", "The screenshot could not be saved")); }
     }
 
     void chooseMap() {
@@ -3056,16 +3352,42 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
 
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) immersive();
+        if (focus) { immersive(); if (audioFocus != null) audioFocus.retry(); }
         // A dialog or another window can take the finger's UP event; release everything so no button stays held.
-        else { if (pad != null) pad.reset(); hardwareHeld = 0; }
+        else releaseInputs();
     }
     @Override protected void onPause() {
         super.onPause();
-        paused = true; heldX = heldY = 0; hardwareHeld = 0;
-        if (pad != null) pad.reset();
+        paused = true;
+        releaseInputs();
         android.view.Choreographer.getInstance().removeFrameCallback(tick);
-        for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null && p.isPlaying()) p.pause();
+        pauseTracks();
+        audioFocus.abandon();
+    }
+    /** In the background the decoded images are the bulk of the memory; they are read again when drawn. */
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_BACKGROUND) images.evictAll();
+    }
+    /** The manifest keeps the activity through these changes: recreating it would lose the game in progress. */
+    @SuppressWarnings("deprecation")
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        // Android puts the phone's language back as the default, and the resources of the wrapped context
+        // (AppLanguage) do not follow the change (dark mode, density).
+        AppLanguage.wrap(this);
+        android.content.res.Configuration own = new android.content.res.Configuration(config);
+        own.setLocale(Locale.getDefault());
+        getResources().updateConfiguration(own, null);
+        if (game == null) return;
+        immersive();
+        game.requestLayout();
+        game.post(game::relayout);
+    }
+    void startLoop() {
+        if (paused || manualFrames) return;
+        android.view.Choreographer.getInstance().removeFrameCallback(tick);
+        android.view.Choreographer.getInstance().postFrameCallback(tick);
     }
     @Override protected void onResume() {
         super.onResume();
@@ -3085,7 +3407,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             }
         }
         paused = false; clock.reset();
-        for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.start();
+        audioFocus.request();
+        resumeTracks();
         if (game != null && !manualFrames) {
             android.view.Choreographer choreographer = android.view.Choreographer.getInstance();
             choreographer.removeFrameCallback(tick);
@@ -3128,7 +3451,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             }
             scrollLocked = false; return 0;
         }
-        else { approximate(281, "Desplazamiento de pantalla " + op); return 0; }
+        else { approximate(281, T("Desplazamiento de pantalla ", "Screen scroll ") + op); return 0; }
         if (scrollLocked) { scrollLocked = false; }
         float distance = Math.max(Math.abs(scrollToX - x), Math.abs(scrollToY - y));
         int frames = CommandOptions.scrollFrames(flags, distance);
@@ -3145,39 +3468,37 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         final java.util.regex.Pattern fontSize = java.util.regex.Pattern.compile("\\\\f\\[(\\d+)\\]");
         /** Horizontal and vertical zoom of the game image (equal unless the player picked "Estirar"). */
         float scale = 1, scaleY = 1, offsetX, offsetY;
+        /** The placement the fields above come from; null before layout. */
+        ScreenPlacement place;
         /** "Suavizado" (options): every bitmap drawn filtered; null keeps the original sharp pixels. */
         android.graphics.DrawFilter smooth;
 
-        GameView() { super(MainActivity.this); setContentDescription("Pantalla del juego"); paint.setFilterBitmap(false); setFocusable(true); applyFilter(); }
+        GameView() { super(MainActivity.this); setContentDescription(T("Pantalla del juego", "Game screen")); paint.setFilterBitmap(false); setFocusable(true);
+            setDefaultFocusHighlightEnabled(false); // after a keyboard or gamepad key Android whitened the whole screen
+            applyFilter(); }
 
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) { relayout(); }
 
-        /** Fit (largest whole image), pixel-exact (largest whole multiple) or stretch (fills the screen). */
+        /** Zoom and position from the player's scale mode and position (ScreenPlacement). */
         void relayout() {
             int w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
-            String mode = display == null ? "fit" : display.getString("scale", "fit");
-            scale = Math.min(w / (float) SW, h / (float) SH);
-            if ("integer".equals(mode) && scale >= 1) scale = (float) Math.floor(scale);
-            scaleY = scale;
-            if ("stretch".equals(mode)) { scale = w / (float) SW; scaleY = h / (float) SH; }
-            offsetX = (w - SW * scale) / 2; offsetY = (h - SH * scaleY) / 2;
+            place = ScreenPlacement.of(settings.text(GameSettings.SCALE), settings.text(GameSettings.POSITION), w, h, SW, SH);
+            scale = place.scale; scaleY = place.scaleY; offsetX = place.offsetX; offsetY = place.offsetY;
             pad.layout(w, h, offsetX, offsetX + SW * scale);
             invalidate();
         }
 
         void applyFilter() {
-            smooth = display != null && display.getBoolean("smooth", false) ? new android.graphics.PaintFlagsDrawFilter(0, Paint.FILTER_BITMAP_FLAG) : null;
+            smooth = settings.on(GameSettings.SMOOTH) ? new android.graphics.PaintFlagsDrawFilter(0, Paint.FILTER_BITMAP_FLAG) : null;
             invalidate();
         }
 
         /** View coordinates to game pixels, or null outside the game image. */
-        float[] toGame(float x, float y) {
-            float gx = (x - offsetX) / scale, gy = (y - offsetY) / scaleY;
-            return gx < 0 || gy < 0 || gx > SW || gy > SH ? null : new float[]{gx, gy};
-        }
+        float[] toGame(float x, float y) { return place == null ? null : place.toGame(x, y); }
 
         @Override public boolean onTouchEvent(MotionEvent e) { return pad.touch(e); }
+        @Override public boolean onHoverEvent(MotionEvent e) { return pad.hover(e) || super.onHoverEvent(e); }
 
         void blit(Canvas c, Bitmap b, int sx, int sy, int sw, int sh, float x, float y, float w, float h) {
             if (b == null || sx < 0 || sy < 0 || sx + sw > b.getWidth() || sy + sh > b.getHeight()) return;
@@ -3295,8 +3616,12 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         @Override protected void onDraw(Canvas c) {
             long beforeDraw = System.nanoTime();
             super.onDraw(c);
+            effects.begin(c, place);
             drawGame(c);
+            effects.end(c, place);
+            if (pad.showsCursor(input.mouseSeen)) pad.drawCursor(c, offsetX + (input.mouseSeen ? input.mouseX : SW / 2) * scale, offsetY + (input.mouseSeen ? input.mouseY : SH / 2) * scaleY);
             pad.draw(c);
+            effects.counter(c, place, getResources().getDisplayMetrics().density);
             draws++; drawNs += System.nanoTime() - beforeDraw;
         }
 
@@ -3316,6 +3641,17 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
 
         /** Current screen at the game's resolution (177 still scene, 1000 screenshots); null before layout. */
         Bitmap captureGameScreen() {
+            // "fill" leaves part of the picture off the view: compose the whole game screen instead of reading it back.
+            if (place != null && place.cropped() && !(transition.frozen && !transition.running && frozenScreen != null)) {
+                Bitmap whole = Bitmap.createBitmap(SW, SH, Bitmap.Config.ARGB_8888);
+                float x = offsetX, y = offsetY, sx = scale, sy = scaleY;
+                offsetX = offsetY = 0; scale = scaleY = 1;
+                try {
+                    if (transition.toBlack(frameCount)) whole.eraseColor(Color.BLACK);
+                    else drawScene(new Canvas(whole));
+                } finally { offsetX = x; offsetY = y; scale = sx; scaleY = sy; }
+                return whole;
+            }
             Bitmap view = captureScene();
             if (view == null) return null;
             Bitmap out = Bitmap.createBitmap(SW, SH, Bitmap.Config.ARGB_8888);

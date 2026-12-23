@@ -574,10 +574,8 @@ final class WolfConverter {
         inv.sort(Comparator.comparing(x -> x[0]));
         JSONArray inventory = new JSONArray();
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
-        for (String[] e : inv) {
-            byte[] bytes = Files.readAllBytes(new File(e[1]).toPath()); // as stored (no Pro unprotection)
-            inventory.put(new JSONObject().put("path", e[0]).put("bytes", bytes.length).put("sha256", hex(sha.digest(bytes))));
-        }
+        byte[] buffer = new byte[1 << 16];
+        for (String[] e : inv) inventory.put(inventoryEntry(e[0], new File(e[1]), sha, buffer));
         write(out, "inventory.json", inventory.toString());
         File basic = find(data, "BasicData"), mapdir = find(data, "MapData");
         codePage = detectCodePage(mapdir, basic);
@@ -613,6 +611,7 @@ final class WolfConverter {
                 maps.put(new JSONObject().put("file", m.getName()).put("split", true).put("keyCodes", new JSONArray(keys)));
             }
             catch (IOException | RuntimeException ex) {
+                if (WolfImporter.noSpace(ex)) throw ex; // a full disk is not a broken map
                 maps.put(new JSONObject().put("file", m.getName()).put("error", pyName(ex) + ": " + ex.getMessage()).put("events", new JSONArray()));
                 warnings.add("Unreadable map " + m.getName() + ": " + ex.getMessage());
             }
@@ -643,6 +642,19 @@ final class WolfConverter {
         JSONObject cc = new JSONObject(); for (Map.Entry<Long, Integer> e : counts.entrySet()) cc.put(String.valueOf(e.getKey()), e.getValue());
         write(out, "map-command-counts.json", cc.toString(2));
         return config;
+    }
+
+    /**
+     * One inventory.json entry: size and SHA-256 of the file as stored (no Pro unprotection). Read in pieces, so a
+     * large movie in Data is never held whole.
+     */
+    static JSONObject inventoryEntry(String path, File file, MessageDigest sha, byte[] buffer) throws IOException, JSONException {
+        long size = 0;
+        sha.reset();
+        try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+            for (int n; (n = in.read(buffer)) != -1; size += n) sha.update(buffer, 0, n);
+        }
+        return new JSONObject().put("path", path).put("bytes", size).put("sha256", hex(sha.digest()));
     }
 
     /** detect_code_page: 1252 when any event/database string is foreign to cp932. */

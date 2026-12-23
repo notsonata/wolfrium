@@ -42,16 +42,16 @@ final class WolfProCrypt {
      * 0xF1: ChaCha20 (0xC8, unsupported); otherwise v2 (crypt 1010+): key string, NUL, four "pro key" bytes.
      */
     static byte[] archiveKey(byte[] keyFile) throws WolfArchive.UnsupportedArchive {
-        if (keyFile.length == 0) throw new WolfArchive.UnsupportedArchive("Archivo de clave vacío");
+        if (keyFile.length == 0) throw new WolfArchive.UnsupportedArchive(AppLanguage.tr("Archivo de clave vacío", "Empty key file"));
         int first = keyFile[0] & 0xFF;
         if (first == 0xA0) return keyV1(keyFile.clone());
-        if (first == 0xF1) throw new WolfArchive.UnsupportedArchive("Clave ChaCha20 de WOLF Pro: todavía no compatible");
+        if (first == 0xF1) throw new WolfArchive.UnsupportedArchive(AppLanguage.tr("Clave ChaCha20 de WOLF Pro: todavía no compatible", "WOLF Pro ChaCha20 key: not supported yet"));
         return keyV2(keyFile);
     }
 
     /** WolfPro::findDxArcKeyV1 (MIN_FILESIZE 0x5CB8, seed at 4, XOR from 20 with rand() >> 12, key every 0x58B1/len from 30). */
     private static byte[] keyV1(byte[] b) throws WolfArchive.UnsupportedArchive {
-        if (b.length < 0x5CB8) throw new WolfArchive.UnsupportedArchive("Archivo de clave Pro demasiado corto");
+        if (b.length < 0x5CB8) throw new WolfArchive.UnsupportedArchive(AppLanguage.tr("Archivo de clave Pro demasiado corto", "Pro key file too short"));
         MsvcRand r = new MsvcRand(b[4] & 0xFF);
         for (int j = 20; j < b.length; j++) b[j] ^= (byte) (r.next() >> 12);
         int len = b[19] & 0xFF, steps = len == 0 ? 0 : 0x58B1 / len, offset = 30;
@@ -62,7 +62,7 @@ final class WolfProCrypt {
 
     /** dxarckey::v2::calcKey. */
     private static byte[] keyV2(byte[] file) throws WolfArchive.UnsupportedArchive {
-        if (file.length < 64) throw new WolfArchive.UnsupportedArchive("Archivo de clave Pro demasiado corto");
+        if (file.length < 64) throw new WolfArchive.UnsupportedArchive(AppLanguage.tr("Archivo de clave Pro demasiado corto", "Pro key file too short"));
         byte[] g = file.clone();
         int dataSize = g.length - 31;
         int sizeDiv = Integer.divideUnsigned(dataSize, 3);
@@ -92,7 +92,7 @@ final class WolfProCrypt {
         int base = 30 + (g[7] & 0xFF);
         for (int i = 0; i < keyLen; i++) {
             int at = (int) (((long) i * k) % dataSize) + base;
-            if (at >= g.length) throw new WolfArchive.UnsupportedArchive("Archivo de clave Pro no válido");
+            if (at >= g.length) throw new WolfArchive.UnsupportedArchive(AppLanguage.tr("Archivo de clave Pro no válido", "Invalid Pro key file"));
             key[i] = g[at];
         }
         key[keyLen] = 0;
@@ -476,21 +476,21 @@ final class WolfProCrypt {
         Decoded(WolfArchive.Src raw, byte[] head, byte[] keyString, int v) throws java.io.IOException {
             this.raw = raw;
             this.size = raw.length();
-            if (size > Integer.MAX_VALUE) throw new WolfArchive.UnsupportedArchive("Archivo cifrado mayor de 2 GB");
             this.head = head.clone();
             byte[] pwd = java.util.Arrays.copyOfRange(head, 49, 64);
             cryptAddresses(this.head, v);
             tableStart = java.nio.ByteBuffer.wrap(this.head).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(16);
-            if (tableStart < 64 || tableStart > size) throw new java.io.IOException("tablas cifradas fuera del archivo");
+            if (tableStart < 64 || tableStart > size || size - tableStart > Integer.MAX_VALUE - 16)
+                throw new java.io.IOException(AppLanguage.tr("tablas cifradas fuera del archivo", "encrypted tables outside the file"));
             fileKey = initWolfCrypt(v, pwd, null, true, keyString);
             int ksLen = Math.min(strlen(keyString), 63);
             byte[] key2 = null;
             if (v >= 1010) {
-                if (keyString.length < ksLen + 5) throw new WolfArchive.UnsupportedArchive("Clave Pro sin bytes finales");
+                if (keyString.length < ksLen + 5) throw new WolfArchive.UnsupportedArchive(AppLanguage.tr("Clave Pro sin bytes finales", "Pro key without its final bytes"));
                 key2 = java.util.Arrays.copyOfRange(keyString, ksLen + 1, ksLen + 5);
             }
             byte[] rk = initAes128(pwd, key2, v);
-            if (size - 64 < 0x400) throw new java.io.IOException("archivo cifrado demasiado corto");
+            if (size - 64 < 0x400) throw new java.io.IOException(AppLanguage.tr("archivo cifrado demasiado corto", "encrypted archive too short"));
             long bodySize = 0x400;
             if (isV35(v)) {
                 int seed = v >= 1020 ? (key2[0] & 0xFF) * (key2[1] & 0xFF) + (pwd[2] & 0xFF) * (pwd[4] & 0xFF) + (pwd[11] & 0xFF)

@@ -13,6 +13,7 @@ import java.util.Iterator;
 final class Interpreter {
     /** Opt-in execution trace (calls and shown pictures) for device diagnostics; null when off. */
     static java.util.function.Consumer<String> TRACE;
+    private static String T(String es, String en) { return AppLanguage.tr(es, en); }
 
     static class Unsupported extends Exception {
         final int code;
@@ -219,10 +220,10 @@ final class Interpreter {
     String location() {
         Frame f = stack.peek();
         if (f == null) return name;
-        StringBuilder s = new StringBuilder(f.origin).append(" · línea ").append(Math.max(0, f.pc - 1));
+        StringBuilder s = new StringBuilder(f.origin).append(T(" · línea ", " · line ")).append(Math.max(0, f.pc - 1));
         Iterator<Frame> it = stack.iterator();
         it.next();
-        while (it.hasNext()) { Frame caller = it.next(); s.append("\n  llamado desde ").append(caller.origin).append(" · línea ").append(Math.max(0, caller.pc - 1)); }
+        while (it.hasNext()) { Frame caller = it.next(); s.append(T("\n  llamado desde ", "\n  called from ")).append(caller.origin).append(T(" · línea ", " · line ")).append(Math.max(0, caller.pc - 1)); }
         return s.toString();
     }
 
@@ -307,8 +308,8 @@ final class Interpreter {
             String why = String.valueOf(e.getMessage());
             // Index past the end: "JSONArray[n] not found." (org.json on the PC) or "Index n out of range [0..m)" (Android)
             if (!why.matches("JSONArray\\[-?\\d+\\] not found\\.|Index -?\\d+ out of range.*")) throw e;
-            throw new Unsupported(c.optInt("code"), "El comando lee más argumentos de los que trae (" + c.optJSONArray("args").length() + " números, "
-                    + c.optJSONArray("strings").length() + " cadenas); Game.exe leería memoria fuera del comando: " + e.getMessage());
+            throw new Unsupported(c.optInt("code"), T("El comando lee más argumentos de los que trae (", "The command reads more arguments than it has (") + c.optJSONArray("args").length() + T(" números, ", " numbers, ")
+                    + c.optJSONArray("strings").length() + T(" cadenas); Game.exe leería memoria fuera del comando: ", " strings); Game.exe would read memory outside the command: ") + e.getMessage());
         }
     }
 
@@ -395,7 +396,7 @@ final class Interpreter {
                     int position = m.get(a.getInt(1), f.ctx);
                     Object map = m.db[2].get(7, position, 0), x = m.db[2].get(7, position, 1), y = m.db[2].get(7, position, 2);
                     if (!(map instanceof Number) || !(x instanceof Number) || !(y instanceof Number))
-                        throw new StateError(130, "Posicion guardada inexistente " + position);
+                        throw new StateError(130, T("Posicion guardada inexistente ", "Saved position does not exist: ") + position);
                     int delay = host.transferTransition(a.optInt(4, 0));
                     if (delay < 0) { f.pc--; waitFrames = 1; return; }
                     waitFrames = delay;
@@ -437,7 +438,7 @@ final class Interpreter {
             }
             case 498: {
                 Loop loop = f.loops.peek();
-                if (loop == null || loop.depth != depth) throw new Unsupported(code, "Fin de bucle sin inicio correspondiente");
+                if (loop == null || loop.depth != depth) throw new Unsupported(code, T("Fin de bucle sin inicio correspondiente", "Loop end without a matching start"));
                 if (loop.remaining < 0 || --loop.remaining > 0) f.pc = loop.start; else f.loops.pop();
                 break;
             }
@@ -477,10 +478,10 @@ final class Interpreter {
             case 202: waitRoutes = true; break;
             case 210: case 211: call(f, code, a, s, 1); break;
             case 300: {
-                if (a.getInt(0) != 0) throw new Unsupported(code, "Variante de llamada por nombre " + a.getInt(0));
+                if (a.getInt(0) != 0) throw new Unsupported(code, T("Variante de llamada por nombre ", "Call by name variant ") + a.getInt(0));
                 int id = host.commonEventId(m.expand(s.optString(0, ""), f.ctx));
                 // The PC player ignores calls to names that no longer exist (games ship many of them).
-                if (id < 0) { host.approximate(code, "Llamada ignorada a evento común inexistente: " + s.optString(0, "")); break; }
+                if (id < 0) { host.approximate(code, T("Llamada ignorada a evento común inexistente: ", "Ignored call to a common event that does not exist: ") + s.optString(0, "")); break; }
                 callCommon(f, id, a, 1, s, 1);
                 break;
             }
@@ -493,7 +494,7 @@ final class Interpreter {
             case 177: case 178: host.stillScene(code == 177); break;
             case 1000: proCommand(f, a, s); break;
             // 1001 Pro "restart the game (arguments kept)": the game starts over; Wolfrium has no Data/_NetDownloadData step.
-            case 1001: stack.clear(); host.approximate(code, "Reinicio del juego como vuelta al título"); host.returnToTitle(); break;
+            case 1001: stack.clear(); host.approximate(code, T("Reinicio del juego como vuelta al título", "Game restart done as a return to the title")); host.returnToTitle(); break;
             case 1002: host.stopMainEvent(); break;
             case 124: variableEx(f, a); break;
             case 220: {
@@ -501,7 +502,7 @@ final class Interpreter {
                 int mode = a.getInt(0);
                 if (mode == 0) host.saveGame(file);
                 else if (mode == 1) { if (file.exists()) { stack.clear(); host.loadGame(file); } }
-                else throw new Unsupported(code, "Variante de guardado " + mode);
+                else throw new Unsupported(code, T("Variante de guardado ", "Save variant ") + mode);
                 break;
             }
             case 221: case 222: saveVariable(f, code, a); break;
@@ -515,7 +516,7 @@ final class Interpreter {
                     String graphic = (flags & 0x100) != 0 ? (a.length() > 2 ? m.getS(a.getInt(2), f.ctx) : "") : s != null ? s.optString(0, "") : "";
                     host.partyGraphic(op, position, graphic);
                 } else if (op == 4) host.partySpecial((flags >> 4) & 15); // 2.22 FUN_00465d90
-                else throw new Unsupported(code, "Operación de grupo 0x" + Integer.toHexString(flags));
+                else throw new Unsupported(code, T("Operación de grupo 0x", "Party operation 0x") + Integer.toHexString(flags));
                 break;
             }
             // 230/231: characters keep (or stop) their own movement while an event runs (2.22 FUN_004602c0/e0 set the
@@ -531,13 +532,13 @@ final class Interpreter {
                 // failed one (Sys48 -1, the string variable unchanged).
                 int to = a.optInt(1);
                 if (to == -1 || to == -4) host.openAddress(m.expand(s == null ? "" : s.optString(0, ""), f.ctx));
-                else { host.approximate(code, "Descarga sin red: termina como fallida"); m.set(9000048, -1, f.ctx); }
+                else { host.approximate(code, T("Descarga sin red: termina como fallida", "Download without network: ends as failed")); m.set(9000048, -1, f.ctx); }
                 break;
             }
             case 280: host.mapShake(a.getInt(0), m.get(a.optInt(1), f.ctx)); break;
             case 281: waitFrames = Math.max(waitFrames, host.scroll(a.getInt(0), m.get(a.optInt(1), f.ctx), m.get(a.optInt(2), f.ctx))); break;
             case 290: host.effect(c, f.ctx); break;
-            default: throw new Unsupported(code, "Comando pendiente");
+            default: throw new Unsupported(code, T("Comando pendiente", "Command not implemented yet"));
         }
     }
 
@@ -564,7 +565,7 @@ final class Interpreter {
             JSONObject c = f.cmds.getJSONObject(i);
             if (c.getInt("code") == 498 && c.getInt("depth") == depth) return i;
         }
-        throw new Unsupported(498, "Bucle sin final");
+        throw new Unsupported(498, T("Bucle sin final", "Loop without an end"));
     }
 
     private void jump(Frame f, String label) throws Exception {
@@ -576,7 +577,7 @@ final class Interpreter {
                 return;
             }
         }
-        throw new Unsupported(213, "Etiqueta no encontrada: " + label);
+        throw new Unsupported(213, T("Etiqueta no encontrada: ", "Label not found: ") + label);
     }
 
     /** A label may skip a loop opener or change loops without changing indentation.
@@ -615,7 +616,7 @@ final class Interpreter {
         int count = a.getInt(0) & 15, value = 1 + count;
         for (int i = 0; i < count; i++) {
             int raw = a.getInt(1 + i), opByte = raw >>> 24, op = (opByte >> 4) & 15;
-            if ((opByte & 0x0E) != 0 || op > 6) throw new Unsupported(112, "Operador de cadena 0x" + Integer.toHexString(opByte));
+            if ((opByte & 0x0E) != 0 || op > 6) throw new Unsupported(112, T("Operador de cadena 0x", "String operator 0x") + Integer.toHexString(opByte));
             String lhs = m.getS(raw & 0xFFFFFF, f.ctx);
             String rhs = (opByte & 1) != 0 ? m.getS(a.getInt(value++), f.ctx) : m.expand(s.optString(i, ""), f.ctx);
             boolean ok;
@@ -628,7 +629,7 @@ final class Interpreter {
                 case 6: {
                     // An invalid expression stops the PC player with an error box; here it is a failed case.
                     try { ok = java.util.regex.Pattern.compile(rhs).matcher(lhs).matches(); }
-                    catch (java.util.regex.PatternSyntaxException e) { host.approximate(112, "Expresión regular no válida: " + rhs); ok = false; }
+                    catch (java.util.regex.PatternSyntaxException e) { host.approximate(112, T("Expresión regular no válida: ", "Invalid regular expression: ") + rhs); ok = false; }
                     break;
                 }
                 // Measured in Yukino's Game.exe: "starts with" an empty text is FALSE ("2/l5"
@@ -653,11 +654,11 @@ final class Interpreter {
         int x = a.getInt(0), y = a.getInt(1), z = a.getInt(2), flags = a.getInt(3);
         int assign = (flags >> 8) & 15, calc = (flags >> 12) & 15;
         if ((flags & ~0x1FF7F) != 0 || assign > 11 || calc > 9 && !(assign >= 9 && calc == 15))
-            throw new Unsupported(121, "Operación de variable no implementada: 0x" + Integer.toHexString(flags));
+            throw new Unsupported(121, T("Operación de variable no implementada: 0x", "Variable operation not implemented: 0x") + Integer.toHexString(flags));
         int range = (flags & 0x10000) != 0 ? Math.max(0, a.optInt(4, 0)) : 0;
         // The original signed loop cannot terminate at INT_MAX. Check before any writes.
         if (range == Integer.MAX_VALUE || (long)x + range > Integer.MAX_VALUE)
-            throw new StateError(121, "El rango de variables desborda el contador de 32 bits");
+            throw new StateError(121, T("El rango de variables desborda el contador de 32 bits", "The variable range overflows the 32-bit counter"));
         int last = x + range;
         // Direct constant assignments can skip holes in the address map. Never
         // skip dynamic operands: even a read can advance the random generator.
@@ -704,7 +705,7 @@ final class Interpreter {
                 rhs = m.random.between((int)yv, (int)zv);
                 break;
             }
-            default: throw new Unsupported(121, "Cálculo de variable no implementado: " + calc);
+            default: throw new Unsupported(121, T("Cálculo de variable no implementado: ", "Variable calculation not implemented: ") + calc);
         }
         double cur = m.get(target, c), result;
         switch (assign) {
@@ -773,9 +774,9 @@ final class Interpreter {
      * Special indices: data -1 reads the data count, field -1 the field count, field -2 writes every field.
      * Layout inferred from Sample 3.6 and WOLF 2.22 data and confirmed by matching type names; not documented upstream.
      */
-    private static final String[] DB_KINDS = {"BD variable", "BD de sistema", "BD de usuario"};
+    private static String dbKind(int which) { return new String[]{T("BD variable", "Variable DB"), T("BD de sistema", "System DB"), T("BD de usuario", "User DB")}[which]; }
     private static String dbLocation(int which, Memory.Database d, int type, int data, int field) {
-        return DB_KINDS[which] + " " + d.typeNames.get(type) + " [" + data + "," + field + "]";
+        return dbKind(which) + " " + d.typeNames.get(type) + " [" + data + "," + field + "]";
     }
 
     private void database(Frame f, JSONArray a, JSONArray s) throws Exception {
@@ -783,7 +784,7 @@ final class Interpreter {
         Memory.Ctx c = f.ctx;
         int flags = a.getInt(3), source = flags & 14, op = (flags >> 4) & 15, which = (flags >> 8) & 3;
         if ((flags & ~0x713F3) != 0 || which == 3 || op > 7)
-            throw new Unsupported(250, "Operación de BD no implementada: 0x" + Integer.toHexString(flags));
+            throw new Unsupported(250, T("Operación de BD no implementada: 0x", "Database operation not implemented: 0x") + Integer.toHexString(flags));
         // Bit 0 (db_management.hexpat "use_variable_as_reference", the editor's "Use Variable[X]" as in Set Variable+):
         // the variable to read into / write from is the one whose number is stored in the given variable.
         int valueAddress = (flags & 1) != 0 ? m.get(a.optInt(4), c) : a.optInt(4); // absent for Reset (4 args)
@@ -799,7 +800,7 @@ final class Interpreter {
         // Variable DB rows grow on valid reads/writes, as measured in WOLF 2.23.
         // Invalid types/fields still use the warning fallback.
         if (type < 0 || type >= d.rows.size()) {
-            host.approximate(250, DB_KINDS[which] + ": tipo no encontrado " + (typeName ? typeKey : type));
+            host.approximate(250, dbKind(which) + T(": tipo no encontrado ", ": type not found: ") + (typeName ? typeKey : type));
             if ((flags & 0x1000) != 0) outOfRangeRead(valueAddress, op, c);
             return;
         }
@@ -830,19 +831,19 @@ final class Interpreter {
             else if (field == -3) v = dataName ? (Object) data
                 : data >= 0 && data < d.dataNames.get(type).size() ? d.dataNames.get(type).get(data) : null;       // "Get Data #/Name"
             else v = data == -1 ? (Object) d.dataCount(type) : field == -1 ? (Object) d.fieldCount(type) : d.get(type, data, field);
-            if (v == null) { host.approximate(250, "Lectura fuera de rango: " + dbLocation(which, d, type, data, field)); outOfRangeRead(target, op, c); return; }
+            if (v == null) { host.approximate(250, T("Lectura fuera de rango: ", "Read out of range: ") + dbLocation(which, d, type, data, field)); outOfRangeRead(target, op, c); return; }
             if (v instanceof String) {
-                if (op > 1) throw new Unsupported(250, "Operación numérica sobre cadena: " + dbLocation(which, d, type, data, field));
+                if (op > 1) throw new Unsupported(250, T("Operación numérica sobre cadena: ", "Numeric operation on a string: ") + dbLocation(which, d, type, data, field));
                 m.setS(target, op == 1 ? m.getS(target, c) + v : (String) v, c);
             } else m.set(target, applyOp(op, m.get(target, c), ((Number) v).intValue()), c);
             return;
         }
         if (data == -2) { d.resetType(type); return; }             // "Reset All Data"
         if (data < 0 || field < -2 || field == -1 || field >= d.fieldCount(type) || !d.ensureData(type, data)) {
-            host.approximate(250, "Escritura fuera de rango ignorada: " + dbLocation(which, d, type, data, field)); return;
+            host.approximate(250, T("Escritura fuera de rango ignorada: ", "Ignored write out of range: ") + dbLocation(which, d, type, data, field)); return;
         }
         if (field == -2) { d.resetData(type, data); return; }      // "Reset All Fields"
-        if (field < 0 || field >= d.fieldCount(type)) { host.approximate(250, "Campo fuera de rango ignorado: " + dbLocation(which, d, type, data, field)); return; }
+        if (field < 0 || field >= d.fieldCount(type)) { host.approximate(250, T("Campo fuera de rango ignorado: ", "Ignored field out of range: ") + dbLocation(which, d, type, data, field)); return; }
         for (int j = field; j <= field; j++) {
             Object cur = d.get(type, data, j);
             if (d.numeric(type, j)) {
@@ -853,7 +854,7 @@ final class Interpreter {
                 if (source == 2) value = m.expand(s.optString(0, ""), c);
                 else if (field == -2) value = "";
                 else { int raw = valueAddress; value = m.isString(raw, c) ? m.getS(raw, c) : String.valueOf(m.get(raw, c)); }
-                if (op > 1) throw new Unsupported(250, "Operación numérica sobre cadena: " + dbLocation(which, d, type, data, field));
+                if (op > 1) throw new Unsupported(250, T("Operación numérica sobre cadena: ", "Numeric operation on a string: ") + dbLocation(which, d, type, data, field));
                 d.set(type, data, j, op == 1 ? cur + value : value);
             }
         }
@@ -866,7 +867,7 @@ final class Interpreter {
         int from = read ? address : valueAddress, to = read ? valueAddress : address;
         if (m.isString(to, c)) {
             String value = !read && source == 2 ? m.expand(s.optString(0, ""), c) : m.isString(from, c) ? m.getS(from, c) : String.valueOf(m.get(from, c));
-            if (op > 1) throw new Unsupported(250, "Operación numérica sobre cadena: dirección " + address);
+            if (op > 1) throw new Unsupported(250, T("Operación numérica sobre cadena: dirección ", "Numeric operation on a string: address ") + address);
             m.setS(to, op == 1 ? m.getS(to, c) + value : value, c);
         } else {
             int value = !read && source == 2 ? parseInt(m.expand(s.optString(0, ""), c)) : m.get(from, c);
@@ -886,22 +887,22 @@ final class Interpreter {
         Memory m = host.memory();
         Memory.Ctx c = f.ctx;
         int flags = a.getInt(3), direction = (flags >> 12) & 15, which = (flags >> 8) & 15;
-        if (which > 2) { host.approximate(251, "Base de datos desconocida: " + which); return; } // Game.exe shows an error and returns
+        if (which > 2) { host.approximate(251, T("Base de datos desconocida: ", "Unknown database: ") + which); return; } // Game.exe shows an error and returns
         Memory.Database d = m.db[which == 0 ? 1 : which == 1 ? 2 : 0];
         int type = m.get(a.getInt(0), c), data = m.get(a.getInt(1), c);
         if ((flags & 0xf0000) != 0 && s.length() > 3) {
             if ((flags & 0x10000) != 0) {
                 type = d.typeIndex(s.optString(1));
-                if (type < 0) { host.approximate(251, "Tipo no encontrado: " + s.optString(1)); return; }
+                if (type < 0) { host.approximate(251, T("Tipo no encontrado: ", "Type not found: ") + s.optString(1)); return; }
             }
             if ((flags & 0x20000) != 0) {
                 data = d.dataIndex(type, s.optString(2));
-                if (data < 0) { host.approximate(251, "Dato no encontrado: " + s.optString(2)); return; }
+                if (data < 0) { host.approximate(251, T("Dato no encontrado: ", "Data not found: ") + s.optString(2)); return; }
             }
         }
         int count = m.get(a.getInt(4), c);
         if (count <= 0) return;
-        if (type < 0 || type >= d.rows.size() || data < 0) { host.approximate(251, "Tipo o dato fuera de rango: " + type + ", " + data); return; }
+        if (type < 0 || type >= d.rows.size() || data < 0) { host.approximate(251, T("Tipo o dato fuera de rango: ", "Type or data out of range: ") + type + ", " + data); return; }
         String file = m.expand(s.optString(0, ""), c);
         if (direction == 1) {
             // 2.20 / 2.22: min(count, data that exist from the first one); 2.0x: all of them (measured, csv_export).
@@ -919,7 +920,7 @@ final class Interpreter {
                 out.append("\r\n");
             }
             host.exportFile(file, out.toString());
-        } else if (direction == 0) throw new Unsupported(251, "Leer un CSV a la base de datos aún no está especificado (FUN_004b6080)");
+        } else if (direction == 0) throw new Unsupported(251, T("Leer un CSV a la base de datos aún no está especificado (FUN_004b6080)", "Reading a CSV into the database is not specified yet (FUN_004b6080)"));
     }
 
     /** An out-of-range database read yields 0 (or "" for a string target), combined with the operator. */
@@ -943,21 +944,21 @@ final class Interpreter {
     private void dataRows(Frame f, JSONArray a, JSONArray s) throws Exception {
         Memory m = host.memory();
         int flags = a.getInt(3), mode = (flags >> 12) & 15;
-        if (((flags >> 8) & 15) != 0) throw new Unsupported(252, "Solo la BD variable admite filas: 0x" + Integer.toHexString(flags));
-        if (mode > 3 || (flags & ~0x11F7000) != 0) throw new Unsupported(252, "Operación de filas 0x" + Integer.toHexString(flags));
+        if (((flags >> 8) & 15) != 0) throw new Unsupported(252, T("Solo la BD variable admite filas: 0x", "Only the variable database supports rows: 0x") + Integer.toHexString(flags));
+        if (mode > 3 || (flags & ~0x11F7000) != 0) throw new Unsupported(252, T("Operación de filas 0x", "Row operation 0x") + Integer.toHexString(flags));
         Memory.Database d = m.db[1];
         int type = (flags & 0x10000) != 0 ? d.typeIndex(s.optString(1)) : m.get(a.getInt(0), f.ctx);
         int data = (flags & 0x20000) != 0 ? d.dataIndex(type, s.optString(2)) : m.get(a.getInt(1), f.ctx);
         int count = m.get(a.optInt(4), f.ctx);
-        if (type < 0 || type >= d.rows.size() || data < 0) { host.approximate(252, "BD variable: tipo o dato no válido " + type + "/" + data); return; }
+        if (type < 0 || type >= d.rows.size() || data < 0) { host.approximate(252, T("BD variable: tipo o dato no válido ", "Variable database: invalid type or data ") + type + "/" + data); return; }
         if (mode == 0) d.insertData(type, data, count);
         else if (mode == 1) d.removeData(type, data, count);
         else if (mode == 2) {
-            if (count < 0 || count >= d.dataCount(type) || !d.ensureData(type, data)) { host.approximate(252, "Copia de datos fuera de rango: " + count + " → " + data); return; }
+            if (count < 0 || count >= d.dataCount(type) || !d.ensureData(type, data)) { host.approximate(252, T("Copia de datos fuera de rango: ", "Data copy out of range: ") + count + " → " + data); return; }
             d.copyData(type, data, count);
         } else {
             int field = (flags & 0x40000) != 0 ? d.fieldIndex(type, s.optString(3)) : m.get(a.getInt(2), f.ctx);
-            if (field < 0 || field >= d.fieldCount(type)) { host.approximate(252, "Orden por campo inexistente " + field); return; }
+            if (field < 0 || field >= d.fieldCount(type)) { host.approximate(252, T("Orden por campo inexistente ", "Sort by a field that does not exist: ") + field); return; }
             d.sortData(type, data, count, field, (flags & 0x100000) != 0);
         }
     }
@@ -988,9 +989,9 @@ final class Interpreter {
         Memory.Ctx c = f.ctx;
         int flags = a.getInt(3), source = flags & 14, op = (flags >> 4) & 15;
         if ((flags & 0xF00) != 0x300 || (flags & ~0x113FF) != 0 || op > 7)
-            throw new Unsupported(255, "Operación de matriz XY 0x" + Integer.toHexString(flags));
+            throw new Unsupported(255, T("Operación de matriz XY 0x", "XY array operation 0x") + Integer.toHexString(flags));
         if ((flags & 0x10000) != 0 && m.expand(s == null ? "" : s.optString(1, ""), c).endsWith("<S>")) {
-            host.approximate(255, "Nombre de matriz XY reservado (<S>)"); return;
+            host.approximate(255, T("Nombre de matriz XY reservado (<S>)", "Reserved XY array name (<S>)")); return;
         }
         int valueAddress = (flags & 1) != 0 ? m.get(a.optInt(4), c) : a.optInt(4);
         int x = m.get(a.getInt(1), c), y = m.get(a.getInt(2), c);
@@ -1002,7 +1003,7 @@ final class Interpreter {
             else if (y == -1) v = xy == null ? 0 : xy.height();
             else {
                 if (y >= 10000) { x += y / 10000; y %= 10000; }
-                if (x < 0 || y < 0 || x >= 10000) { host.approximate(255, "Lectura XY fuera de rango [" + x + "," + y + "]"); outOfRangeRead(valueAddress, op, c); return; }
+                if (x < 0 || y < 0 || x >= 10000) { host.approximate(255, T("Lectura XY fuera de rango [", "XY read out of range [") + x + "," + y + "]"); outOfRangeRead(valueAddress, op, c); return; }
                 v = xy == null ? 0 : xy.get(x, y);
             }
             m.set(valueAddress, applyOp(op, m.get(valueAddress, c), v), c);
@@ -1011,7 +1012,7 @@ final class Interpreter {
         if (x == -2) { if ((flags & 0x10000) != 0) m.xyNamed.remove(m.expand(s.optString(1, ""), c)); else m.xyNumbered.remove(m.get(a.getInt(0), c)); return; }
         if (y == -2) { Memory.XyArray xy = xy(f, a, s, flags, false); if (xy != null) xy.clearColumn(x); return; }
         if (y >= 10000) { x += y / 10000; y %= 10000; }
-        if (x < 0 || y < 0 || x >= 10000) { host.approximate(255, "Escritura XY fuera de rango ignorada [" + x + "," + y + "]"); return; }
+        if (x < 0 || y < 0 || x >= 10000) { host.approximate(255, T("Escritura XY fuera de rango ignorada [", "Ignored XY write out of range [") + x + "," + y + "]"); return; }
         int value = source == 2 ? parseInt(m.expand(s.optString(0, ""), c)) : m.get(valueAddress, c);
         Memory.XyArray xy = xy(f, a, s, flags, true);
         xy.set(x, y, applyOp(op, xy.get(x, y), value));
@@ -1026,14 +1027,14 @@ final class Interpreter {
         Memory m = host.memory();
         int flags = a.getInt(3), mode = (flags >> 12) & 15;
         if ((flags & 0xF00) != 0x300 || (flags & ~0x1113300) != 0 || (flags & 0x1000000) != 0 && mode != 3)
-            throw new Unsupported(257, "Operación de columnas XY 0x" + Integer.toHexString(flags));
+            throw new Unsupported(257, T("Operación de columnas XY 0x", "XY column operation 0x") + Integer.toHexString(flags));
         int x = m.get(a.getInt(1), f.ctx), count = m.get(a.optInt(4), f.ctx);
         Memory.XyArray xy = xy(f, a, s, flags, true);
         boolean descending = (flags & 0x100000) != 0;
         if (mode == 0) xy.insert(x, count);
         else if (mode == 1) xy.remove(x, count);
         else if (mode == 2) {
-            if (count < 0 || count >= xy.width()) host.approximate(257, "Copia de columna XY inexistente " + count);
+            if (count < 0 || count >= xy.width()) host.approximate(257, T("Copia de columna XY inexistente ", "Copy of an XY column that does not exist: ") + count);
             if (x >= 0 && x < 10000) xy.copy(x, count);
         } else if ((flags & 0x1000000) != 0) xy.sortColumn(x, m.get(a.getInt(2), f.ctx), count, descending);
         else xy.sortColumns(x, count, m.get(a.getInt(2), f.ctx), descending);
@@ -1052,10 +1053,10 @@ final class Interpreter {
             case 0: case 4: host.screenshot(path, sub == 4); break;
             case 1: case 2: case 3: host.fileCommand(sub, path, other); break;
             case 5: host.haltMillis(m.get(a.optInt(1), f.ctx)); break;
-            case 6: stack.clear(); host.approximate(1000, "Reinicio con argumentos como vuelta al título"); host.returnToTitle(); break;
-            case 7: case 8: host.approximate(1000, "Claves de archivos .wolfx sin efecto"); break;
+            case 6: stack.clear(); host.approximate(1000, T("Reinicio con argumentos como vuelta al título", "Restart with arguments done as a return to the title")); host.returnToTitle(); break;
+            case 7: case 8: host.approximate(1000, T("Claves de archivos .wolfx sin efecto", ".wolfx file keys have no effect")); break;
             case 9: host.vibrate(m.get(a.optInt(1), f.ctx), m.get(a.optInt(2), f.ctx)); break;
-            default: throw new Unsupported(1000, "Función Pro " + sub);
+            default: throw new Unsupported(1000, T("Función Pro ", "Pro function ") + sub);
         }
     }
 
@@ -1072,7 +1073,7 @@ final class Interpreter {
         // Position and Other it gave the same values as without it on GamePro 3.717 with no character effects (bit40).
         int effects = flags & 0x40;
         flags &= ~effects;
-        if ((flags & 0xCE) != 0 || op > 8 || kind != 2 && (flags >> 16) != 0 || kind == 2 && (flags >> 24) != 0) throw new Unsupported(124, "Operación de variable extendida 0x" + Integer.toHexString(flags));
+        if ((flags & 0xCE) != 0 || op > 8 || kind != 2 && (flags >> 16) != 0 || kind == 2 && (flags >> 24) != 0) throw new Unsupported(124, T("Operación de variable extendida 0x", "Extended variable operation 0x") + Integer.toHexString(flags));
         if (kind == 1 && a.length() > 3) {
             int who = a.getInt(2), item = m.get(a.getInt(3), f.ctx);
             int id = who == -2 ? -2 : who == -1 ? f.ctx.eventId : m.get(who, f.ctx);
@@ -1083,7 +1084,7 @@ final class Interpreter {
             value = host.positionInfo(m.get(a.getInt(2), f.ctx), m.get(a.getInt(3), f.ctx), (flags >> 16) & 0xFF, (flags & 0x20) != 0);
         else if (kind == 3 && a.length() > 2) value = host.otherInfo(m.get(a.getInt(2), f.ctx), f.ctx);
         else if (kind == 4 && a.length() > 3) value = host.pictureInfo(m.get(a.getInt(2), f.ctx), m.get(a.getInt(3), f.ctx), effects != 0);
-        else throw new Unsupported(124, "Operación de variable extendida 0x" + Integer.toHexString(flags));
+        else throw new Unsupported(124, T("Operación de variable extendida 0x", "Extended variable operation 0x") + Integer.toHexString(flags));
         if ((flags & 0x10) != 0) target = m.get(target, f.ctx);
         // As 121: + - * in 64 bits clamped to +-2e9 (FUN_004873b0), / and % by 0 divide by 1 (2.22 FUN_00458580).
         int result = applyOpClamped(op, m.get(target, f.ctx), value);
@@ -1143,7 +1144,7 @@ final class Interpreter {
     private void saveVariable(Frame f, int code, JSONArray a) throws Exception {
         Memory m = host.memory();
         int mode = a.optInt(3);
-        if (mode != 0 && mode != 1) throw new Unsupported(code, "Variante de archivo de guardado " + mode);
+        if (mode != 0 && mode != 1) throw new Unsupported(code, T("Variante de archivo de guardado ", "Save file variant ") + mode);
         String name = saveName(a.getInt(1), f.ctx);
         if (partialFile == null || !name.equals(partialName)) {
             flushPartialSave();
@@ -1189,8 +1190,8 @@ final class Interpreter {
             return;
         }
         // With "Use Variable" (mode 1) the address comes from a variable, so it is only known during play.
-        if (key < 0 && mode == 1) throw new StateError(code, "Dirección leída de variable no guardable: " + address);
-        if (key < 0) throw new Unsupported(code, "Dirección no guardable " + address);
+        if (key < 0 && mode == 1) throw new StateError(code, T("Dirección leída de variable no guardable: ", "Address read from a variable cannot be saved: ") + address);
+        if (key < 0) throw new Unsupported(code, T("Dirección no guardable ", "Address that cannot be saved: ") + address);
         if (code == 221) {
             JSONObject section = snap == null ? null : snap.optJSONObject(string ? "strings" : "numbers");
             if (m.isString(variable, f.ctx)) m.setS(variable, section == null ? "" : section.optString(String.valueOf(key), ""), f.ctx);
@@ -1224,7 +1225,7 @@ final class Interpreter {
         }
         java.util.regex.Matcher matcher;
         try { matcher = java.util.regex.Pattern.compile(rx.toString()).matcher(text); }
-        catch (java.util.regex.PatternSyntaxException e) { host.approximate(122, "Expresión regular no válida: " + rx); return; }
+        catch (java.util.regex.PatternSyntaxException e) { host.approximate(122, T("Expresión regular no válida: ", "Invalid regular expression: ") + rx); return; }
         StringBuilder out = new StringBuilder();
         int last = 0;
         boolean first = true;
@@ -1293,7 +1294,7 @@ final class Interpreter {
         if (regexOp == 0x40400 || regexOp == 0x40500 || regexOp == 0x40600) { regexString(f, a, s, flags); return; }
         boolean stripCodes = (flags & 0x40000) != 0 && op == 0;
         if ((flags & ~(stripCodes ? 0x43F13 : 0x3F13)) != 0 || source > 3)
-            throw new Unsupported(122, "Variante de Set String no documentada en el manual 2.24: 0x" + Integer.toHexString(flags));
+            throw new Unsupported(122, T("Variante de Set String no documentada en el manual 2.24: 0x", "Set String variant not documented in the 2.24 manual: 0x") + Integer.toHexString(flags));
         int dest = (flags & 0x10) != 0 ? m.get(a.getInt(0), f.ctx) : a.getInt(0);
         String left = m.getS(dest, f.ctx);
         if (source == 3) {
@@ -1348,7 +1349,7 @@ final class Interpreter {
             // WOLF 3 writes each "\n" as "\r\n" (same measurement: a file read as "a\nb" was written "a\r\nb").
             case 6: host.exportFile(right, m.get(9000115, f.ctx) >= 300 ? left.replace("\r\n", "\n").replace("\n", "\r\n") : left); break;
             case 7: m.setS(dest, host.folderList(right), f.ctx); break;
-            default: throw new Unsupported(122, "Operación de cadena " + op);
+            default: throw new Unsupported(122, T("Operación de cadena ", "String operation ") + op);
         }
     }
 
@@ -1445,7 +1446,7 @@ final class Interpreter {
         if (id >= 1000000) id = m.get(id, f.ctx);
         // 600100+k: common event relative to the running one (this + k), used by the base system ("Start Menu" = 126+1).
         if (id >= 600000 && id < 700000) {
-            if (f.ctx.ceId < 0) throw new Unsupported(code, "Llamada relativa fuera de un evento común: " + id);
+            if (f.ctx.ceId < 0) throw new Unsupported(code, T("Llamada relativa fuera de un evento común: ", "Relative call outside a common event: ") + id);
             // Relative to the running common event and clamped to 0..count-1 (Game.exe 2.22 FUN_0045d6b0).
             int target = Math.max(0, f.ctx.ceId + (id - 600100)), count = host.commonEventCount();
             id = 500000 + (count > 0 ? Math.min(target, count - 1) : target);
@@ -1478,17 +1479,17 @@ final class Interpreter {
             push(new Frame(page, new Memory.Ctx(f.ctx.mapId, id, -1), "Evento de mapa " + id));
             return;
         }
-        throw new StateError(code, "Destino de llamada no admitido: " + id);
+        throw new StateError(code, T("Destino de llamada no admitido: ", "Unsupported call target: ") + id);
     }
 
     /** Common call: args[start] is the parameter status, then numbers, string sources and the return address. */
     private void callCommon(Frame f, int ceId, JSONArray a, int start, JSONArray s, int literalOffset) throws Exception {
         Memory m = host.memory();
         JSONObject ce = host.commonEvent(ceId);
-        if (ce == null) throw new StateError(210, "Evento común inexistente: " + ceId);
+        if (ce == null) throw new StateError(210, T("Evento común inexistente: ", "Common event does not exist: ") + ceId);
         int status = a.optInt(start, 0), numbers = status & 15, strings = (status >> 4) & 15;
         boolean returns = ((status >> 24) & 1) != 0;
-        if (numbers > 5 || strings > 5) throw new Unsupported(210, "Argumentos fuera de rango: 0x" + Integer.toHexString(status));
+        if (numbers > 5 || strings > 5) throw new Unsupported(210, T("Argumentos fuera de rango: 0x", "Arguments out of range: 0x") + Integer.toHexString(status));
         Memory.Ctx callee = new Memory.Ctx(f.ctx.mapId, f.ctx.eventId, ceId);
         // Only the arguments actually passed are stored (manual: "The values you provide ... are put into that Common
         // Event's Self Variable 0..."); the others keep their value. Yukino's clothes menu relies on it: it calls itself
@@ -1502,7 +1503,7 @@ final class Interpreter {
             else sv[i] = m.getS(a.getInt(start + 1 + numbers + i), f.ctx);
         }
         if (TRACE != null) TRACE.accept("CALL " + ceId + " " + ce.optString("name", "") + " " + java.util.Arrays.toString(java.util.Arrays.copyOf(nv, numbers)) + " " + java.util.Arrays.toString(sv) + " @ " + f.origin + ":" + (f.pc - 1));
-        Frame frame = new Frame(ce.getJSONArray("commands"), callee, "Común " + ceId + " " + ce.optString("name", ""));
+        Frame frame = new Frame(ce.getJSONArray("commands"), callee, T("Común ", "Common ") + ceId + " " + ce.optString("name", ""));
         if (returns) {
             long slot = ce.optLong("returnId", -1);
             if (slot >= 0 && slot < 100) {
@@ -1517,7 +1518,7 @@ final class Interpreter {
     }
 
     private void push(Frame frame) throws Unsupported {
-        if (stack.size() > CALL_LEVELS + 1) throw new Unsupported(210, "Profundidad de llamadas excedida");
+        if (stack.size() > CALL_LEVELS + 1) throw new Unsupported(210, T("Profundidad de llamadas excedida", "Call depth exceeded"));
         stack.push(frame);
     }
 }

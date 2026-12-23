@@ -56,6 +56,9 @@ public final class LibraryActivity extends Activity {
     private static final int PICK_COVER = 3;
     /** The game whose picture is being picked (PICK_COVER). */
     private File coverFor;
+    private static final int PICK_PLUGIN = 4;
+    /** The game whose plugin is being picked (PICK_PLUGIN); kept if Android recreates the library behind the picker. */
+    private File pluginFor;
     /** Wolfrium's HTML/CSS screens (engine-assets/ui), shared with the game. */
     private org.wolfnative.sample.WebSheet sheet;
     private boolean progressShown;
@@ -87,6 +90,29 @@ public final class LibraryActivity extends Activity {
             notice("error", getString(R.string.import_failed), message);
         }
     };
+
+    private final GameConvert.Listener convertListener = new GameConvert.Listener() {
+        @Override public void converting(File game) {
+            showProgress(getString(R.string.import_convert), org.wolfnative.sample.WebSheet.gameImage(LibraryActivity.this, game), true, gameName(game));
+        }
+        @Override public void done(File game, boolean play) {
+            revealProgress(gameName(game), () -> {
+                showGames();
+                org.json.JSONObject info = GameFiles.readInfo(game);
+                if (!play) toast("es".equals(Locale.getDefault().getLanguage()) ? "Juego reimportado" : "Game imported again");
+                else if (info != null) openImported(game, info);
+            });
+        }
+        @Override public void failed(String message) {
+            hideProgress();
+            notice("error", getString(R.string.import_failed), message);
+        }
+    };
+
+    private String gameName(File dir) {
+        org.json.JSONObject info = GameFiles.readInfo(dir);
+        return info == null ? dir.getName() : info.optString("name", dir.getName());
+    }
 
     /** Library settings, plus the game settings every game uses (SharedPreferences "display", read by MainActivity). */
     private void showSettings() {
@@ -196,6 +222,7 @@ public final class LibraryActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null && state.getString("pluginFor") != null) pluginFor = new File(state.getString("pluginFor"));
         // Own light/dark themes: the phone's forced dark mode (Honor HwForceDarkManager) must not repaint our views;
         // it blanked Wolfrium's fox in the library while scrolling.
         if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().getDecorView().setForceDarkAllowed(false);
@@ -209,6 +236,7 @@ public final class LibraryActivity extends Activity {
         buildLibrary();
         sheet = new org.wolfnative.sample.WebSheet(this, stage);
         welcomeVoice();
+        deleteRetired(GameFiles.retired(GameImport.gamesDir(this))); // left by an interrupted deletion
     }
 
     /** First time the app opens: a spoken welcome (res/raw/welcome.mp3) pointing to the guide (Ayuda). */
@@ -340,6 +368,7 @@ public final class LibraryActivity extends Activity {
         GameImport.cleanInterrupted(this);
         if (games != null) showGames();
         GameImport.attach(importListener);
+        GameConvert.attach(convertListener);
         debugHooks();
     }
 
@@ -360,7 +389,7 @@ public final class LibraryActivity extends Activity {
         if (dir != null && allowed != null) {
             File folder = new File(dir);
             try {
-                if (folder.getCanonicalPath().startsWith(allowed.getCanonicalPath() + File.separator)) {
+                if (!GameConvert.busy() && folder.getCanonicalPath().startsWith(allowed.getCanonicalPath() + File.separator)) {
                     GameImport.startLocal(this, folder, importListener);
                     showProgress(getString(R.string.import_convert), null, true, null);
                 }
@@ -369,17 +398,23 @@ public final class LibraryActivity extends Activity {
         if (play != null) {
             File game = new File(GameImport.gamesDir(this), play);
             if (game.isDirectory() && !play.contains("/") && !play.startsWith(".")) {
-                try { openImported(game, new org.json.JSONObject(new String(java.nio.file.Files.readAllBytes(new File(game, "wolfrium.json").toPath()), java.nio.charset.StandardCharsets.UTF_8))); }
-                catch (Exception e) { android.util.Log.e("Wolfrium", "play", e); }
+                org.json.JSONObject info = GameFiles.readInfo(game);
+                if (info != null) openImported(game, info);
             }
         }
     }
 
-    @Override protected void onPause() { super.onPause(); GameImport.attach(null); hideProgress(); }
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (pluginFor != null) out.putString("pluginFor", pluginFor.getPath());
+    }
+
+    @Override protected void onPause() { super.onPause(); GameImport.attach(null); GameConvert.attach(null); hideProgress(); }
 
     /** System folder picker (Storage Access Framework): only the chosen folder becomes readable, nothing is written to it. */
     private void pickFolder() {
         if (GameImport.busy()) return;
+        if (GameConvert.busy()) { toast(R.string.convert_busy); return; }
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivityForResult(pick, PICK_FOLDER); }
@@ -415,7 +450,14 @@ public final class LibraryActivity extends Activity {
             if (dir != null && result == RESULT_OK && data != null && data.getData() != null) setCover(dir, data.getData());
             return;
         }
+        if (request == PICK_PLUGIN) {
+            File dir = pluginFor;
+            pluginFor = null;
+            if (dir != null && result == RESULT_OK && data != null && data.getData() != null) installPlugin(dir, data.getData());
+            return;
+        }
         if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (GameConvert.busy()) { toast(R.string.convert_busy); return; }
         GameImport.start(this, data.getData(), importListener);
         showProgress(getString(R.string.import_convert), null, true, null);
     }
@@ -441,11 +483,11 @@ public final class LibraryActivity extends Activity {
                     try (java.io.OutputStream out = new java.io.FileOutputStream(new File(dir, "cover.jpg"))) {
                         square.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out);
                     }
-                    File json = new File(dir, "wolfrium.json");
-                    org.json.JSONObject info = new org.json.JSONObject(new String(java.nio.file.Files.readAllBytes(json.toPath()), java.nio.charset.StandardCharsets.UTF_8));
-                    info.put("cover", "cover.jpg");
-                    java.nio.file.Files.write(json.toPath(), info.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    ok = true;
+                    org.json.JSONObject info = GameFiles.readInfo(dir);
+                    if (info != null) {
+                        GameFiles.writeInfo(dir, info.put("cover", "cover.jpg"));
+                        ok = true;
+                    }
                 }
             } catch (Exception e) { android.util.Log.e("Wolfrium", "Cover", e); }
             boolean done = ok;
@@ -459,18 +501,107 @@ public final class LibraryActivity extends Activity {
 
     private void showProgress(String text) { showProgress(text, null, false, null); }
 
+    // ---------------------------------------------------------------- plugins of a game (engine: PluginStore)
+
+    /** The game's plugins: a switch and "Remove" for each, and "Install plugin". */
+    private void showPlugins(File dir) {
+        new Thread(() -> {
+            List<org.wolfnative.sample.PluginStore.Installed> list = new org.wolfnative.sample.PluginStore(dir).list();
+            runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showPlugins(dir, list); });
+        }, "WolfriumPlugins").start();
+    }
+
+    private void showPlugins(File dir, List<org.wolfnative.sample.PluginStore.Installed> list) {
+        org.json.JSONObject[] sections = new org.json.JSONObject[list.size() + 1];
+        sections[0] = org.wolfnative.sample.WebSheet.section(null,
+            org.wolfnative.sample.WebSheet.item("install", "plus", getString(R.string.plugin_install), null),
+            org.wolfnative.sample.WebSheet.note("note", getString(list.isEmpty() ? R.string.plugins_empty : R.string.plugins_note)));
+        java.util.Map<String, String> names = new java.util.HashMap<>();
+        for (int i = 0; i < list.size(); i++) {
+            org.wolfnative.sample.PluginManifest m = list.get(i).manifest;
+            names.put(m.id, m.name);
+            org.json.JSONObject remove = org.wolfnative.sample.WebSheet.item("remove:" + m.id, "trash", getString(R.string.plugin_remove), null);
+            try { remove.put("style", "danger"); } catch (org.json.JSONException ignored) {}
+            sections[i + 1] = org.wolfnative.sample.WebSheet.section(null,
+                org.wolfnative.sample.WebSheet.toggle("plugin:" + m.id, "plugin", m.name, m.detail(), list.get(i).enabled), remove);
+        }
+        org.json.JSONObject menu = org.wolfnative.sample.WebSheet.menu("plugin", getString(R.string.plugins), null, false, sections);
+        org.wolfnative.sample.WebSheet.image(menu, org.wolfnative.sample.WebSheet.gameImage(this, dir));
+        sheet.show(menu, a -> {
+            String id = a.optString("id");
+            if (id.startsWith("plugin:")) {
+                if (!new org.wolfnative.sample.PluginStore(dir).setEnabled(id.substring(7), a.optBoolean("value"))) toast(R.string.plugin_not_saved);
+                return;
+            }
+            if (!a.optBoolean("closed")) return;
+            if ("install".equals(id)) {
+                pluginFor = dir;
+                // Any type: many file providers do not report application/zip.
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                try { startActivityForResult(pick, PICK_PLUGIN); }
+                catch (android.content.ActivityNotFoundException ex) { pluginFor = null; notice("error", getString(R.string.plugin_failed), ex.toString()); }
+            } else if (id.startsWith("remove:")) {
+                String plugin = id.substring(7);
+                sheet.show(org.wolfnative.sample.WebSheet.notice("warning", getString(R.string.plugin_remove_ask, names.get(plugin)), getString(R.string.plugin_remove_text), null,
+                        "cancel|" + getString(R.string.cancel) + "|ghost", "remove|" + getString(R.string.plugin_remove) + "|danger"), answer -> {
+                    if (!answer.optBoolean("closed")) return;
+                    new Thread(() -> {
+                        if ("remove".equals(answer.optString("id"))) new org.wolfnative.sample.PluginStore(dir).remove(plugin);
+                        runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showPlugins(dir); });
+                    }, "WolfriumPlugins").start();
+                });
+            }
+        });
+    }
+
+    private void installPlugin(File dir, android.net.Uri uri) {
+        String text = getString(R.string.plugin_installing);
+        showProgress(text, null, false, null, getString(R.string.plugins));
+        new Thread(() -> {
+            String error = null;
+            org.wolfnative.sample.PluginStore.Result done = null;
+            int[] shown = {0};
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new java.io.FileNotFoundException(uri.toString());
+                done = new org.wolfnative.sample.PluginStore(dir).install(in, mb -> {
+                    if (mb == shown[0]) return;
+                    shown[0] = mb;
+                    runOnUiThread(() -> { if (progressShown) sheet.progress(text + " " + mb + " MB"); });
+                });
+            } catch (org.wolfnative.sample.PluginException e) { android.util.Log.w("Wolfrium", "Plugin", e); error = e.getMessage(); }
+            catch (Exception e) { android.util.Log.e("Wolfrium", "Plugin", e); error = e.getClass().getSimpleName() + ": " + e.getMessage(); }
+            String failure = error;
+            org.wolfnative.sample.PluginStore.Result result = done;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                hideProgress();
+                if (failure != null) { notice("error", getString(R.string.plugin_failed), failure); return; }
+                StringBuilder message = new StringBuilder(getString(R.string.plugin_installed, result.manifest.name));
+                int plain = message.length();
+                if (result.convertedFiles > 0) message.append("\n\n").append(getString(R.string.plugin_converted, result.convertedFiles));
+                if (!result.ignoredConfig().isEmpty()) message.append("\n\n").append(getString(R.string.plugin_config, String.join(", ", result.ignoredConfig().subList(0, Math.min(10, result.ignoredConfig().size())))));
+                if (result.ignoredRules() > 0) message.append("\n\n").append(getString(R.string.plugin_rules, result.ignoredRules()));
+                sheet.show(org.wolfnative.sample.WebSheet.notice(message.length() > plain ? "warning" : "success", getString(R.string.plugins), message.toString(), null,
+                        "ok|" + getString(R.string.ok) + "|primary"), a -> { if (a.optBoolean("closed")) showPlugins(dir); });
+            });
+        }, "WolfriumPlugins").start();
+    }
+
     /**
      * The progress screen. With a picture (the game's cover, or Wolfrium's fox when `picture` is null) it is a BoardUI modal with
      * the picture, the game's name and a progress bar that fills when the work ends (revealProgress); without one, a spinner.
      */
     private void showProgress(String text, android.graphics.drawable.Drawable picture, boolean pictured, String name) {
+        showProgress(text, picture, pictured, name, getString(R.string.importing));
+    }
+    private void showProgress(String text, android.graphics.drawable.Drawable picture, boolean pictured, String name, String title) {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (!progressShown) {
             progressShown = true;
             progressPicture = pictured;
             org.json.JSONObject spec = new org.json.JSONObject();
             try {
-                spec.put("type", "progress").put("title", getString(R.string.importing)).put("message", text).put("dismissible", false)
+                spec.put("type", "progress").put("title", title).put("message", text).put("dismissible", false)
                     .put("okLabel", getString(R.string.ok));
                 if (name != null) spec.put("name", name); // the game, when it is known before the work ends (reimport)
             } catch (Exception ignored) {}
@@ -526,12 +657,15 @@ public final class LibraryActivity extends Activity {
         java.util.Map<File, org.json.JSONObject> infos = new java.util.HashMap<>();
         java.util.List<File> list = new java.util.ArrayList<>();
         for (File dir : dirs) {
-            File json = new File(dir, "wolfrium.json");
-            try { infos.put(dir, new org.json.JSONObject(new String(java.nio.file.Files.readAllBytes(json.toPath()), java.nio.charset.StandardCharsets.UTF_8))); }
-            catch (Exception e) { continue; }
+            org.json.JSONObject read = GameFiles.readInfo(dir);
+            if (read == null) continue;
+            infos.put(dir, read);
             list.add(dir);
             // When the game came in: kept once, so later edits of wolfrium.json (cover, reimport) do not move it.
-            if (!order.contains("added:" + dir.getName())) order.edit().putLong("added:" + dir.getName(), json.lastModified()).apply();
+            if (!order.contains("added:" + dir.getName())) {
+                long added = new File(dir, GameFiles.INFO).lastModified(); // 0 when it is missing
+                order.edit().putLong("added:" + dir.getName(), added != 0 ? added : dir.lastModified()).apply();
+            }
         }
         Comparator<File> byName = Comparator.comparing(d -> infos.get(d).optString("name", d.getName()), String.CASE_INSENSITIVE_ORDER);
         Comparator<File> byAdded = Comparator.comparingLong((File d) -> order.getLong("added:" + d.getName(), 0)).reversed();
@@ -567,7 +701,7 @@ public final class LibraryActivity extends Activity {
                         "cancel|" + getString(R.string.cancel) + "|ghost", "delete|" + getString(R.string.delete) + "|danger");
                 org.wolfnative.sample.WebSheet.image(ask, org.wolfnative.sample.WebSheet.gameImage(this, dir));
                 sheet.show(ask, a -> {
-                    if ("delete".equals(a.optString("id"))) { org.wolfnative.sample.WolfImporter.delete(dir); showGames(); }
+                    if ("delete".equals(a.optString("id"))) deleteGame(dir);
                 });
                 return true;
             });
@@ -575,6 +709,27 @@ public final class LibraryActivity extends Activity {
     }
 
     private int imported;
+
+    /** Takes the game and its settings out at once; its files are deleted in the background. */
+    private void deleteGame(File dir) {
+        if (GameConvert.busy(dir)) { toast(R.string.convert_busy); return; }
+        File doomed = GameFiles.retire(dir);
+        String id = dir.getName(); // GameSettings.id: per-game keys are "game.<folder>."
+        getSharedPreferences("library", MODE_PRIVATE).edit().remove("added:" + id).remove("played:" + id).apply();
+        for (String file : new String[]{"display", "controls"}) {
+            android.content.SharedPreferences prefs = getSharedPreferences(file, MODE_PRIVATE);
+            android.content.SharedPreferences.Editor edit = prefs.edit();
+            for (String key : prefs.getAll().keySet()) if (GameFiles.isGameKey(key, id)) edit.remove(key);
+            edit.apply();
+        }
+        showGames();
+        deleteRetired(doomed);
+    }
+
+    private void deleteRetired(File... folders) {
+        if (folders.length == 0) return;
+        new Thread(() -> { for (File f : folders) org.wolfnative.sample.WolfImporter.delete(f); }, "wolfrium-delete").start();
+    }
 
     private void selectEngine(File dir, org.json.JSONObject info) {
         boolean es = "es".equals(Locale.getDefault().getLanguage());
@@ -588,6 +743,7 @@ public final class LibraryActivity extends Activity {
                 : org.wolfnative.sample.WebSheet.section(null,
                     org.wolfnative.sample.WebSheet.item("native", "play", es ? "Jugar" : "Play", es ? "Tus partidas" : "Your saves")),
             org.wolfnative.sample.WebSheet.section(null,
+                org.wolfnative.sample.WebSheet.item("plugins", "plugin", getString(R.string.plugins), null),
                 org.wolfnative.sample.WebSheet.item("reimport", "refresh", es ? "Reimportar" : "Import again", null),
                 org.wolfnative.sample.WebSheet.item("cover", "photo", es ? "Cambiar foto" : "Change picture", null)));
         org.wolfnative.sample.WebSheet.image(menu, org.wolfnative.sample.WebSheet.gameImage(this, dir));
@@ -596,7 +752,8 @@ public final class LibraryActivity extends Activity {
             String id = action.optString("id");
             if ("native".equals(id)) openImported(dir,info);
             else if ("retrom".equals(id)) openWeb(dir,title,id);
-            else if ("reimport".equals(id)) reconvert(dir, info, () -> toast(es ? "Juego reimportado" : "Game imported again"));
+            else if ("reimport".equals(id)) reconvert(dir, false);
+            else if ("plugins".equals(id)) showPlugins(dir);
             else if ("cover".equals(id)) {
                 coverFor = dir;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
@@ -632,6 +789,7 @@ public final class LibraryActivity extends Activity {
 
     /** Opens an imported game, converting it again first when it was converted by an older Wolfrium. */
     private void openImported(File dir, org.json.JSONObject info) {
+        if (GameConvert.busy(dir)) { toast(R.string.convert_busy); return; }
         Runnable play = () -> {
             Intent game = new Intent(this, org.wolfnative.sample.MainActivity.class).putExtra("gameDir", dir.getAbsolutePath());
             game.putExtra("libraryName", info.optString("name", dir.getName()));
@@ -643,29 +801,13 @@ public final class LibraryActivity extends Activity {
             catch (Exception ex) { toast(R.string.open_failed); }
         };
         if (info.optInt("converter", 1) >= org.wolfnative.sample.WolfImporter.CONVERTER_VERSION) { play.run(); return; }
-        reconvert(dir, info, play);
+        reconvert(dir, true);
     }
 
-    /**
-     * Converts an imported game's data again (from the copy in its folder) and runs `after` on success. Keeps the
-     * rest of wolfrium.json (name, picture, status).
-     */
-    private void reconvert(File dir, org.json.JSONObject info, Runnable after) {
-        showProgress(getString(R.string.import_convert), org.wolfnative.sample.WebSheet.gameImage(this, dir), true, info.optString("name", dir.getName()));
-        new Thread(() -> {
-            String error = null;
-            try {
-                org.json.JSONObject config = org.wolfnative.sample.WolfImporter.reconvert(dir);
-                info.put("converter", org.wolfnative.sample.WolfImporter.CONVERTER_VERSION).put("title", config.optString("title"))
-                    .put("formatFamily", config.optString("formatFamily")).put("screenWidth", config.optInt("screenWidth")).put("screenHeight", config.optInt("screenHeight"));
-                java.nio.file.Files.write(new File(dir, "wolfrium.json").toPath(), info.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            } catch (Exception e) { android.util.Log.e("Wolfrium", "Reconvert", e); error = e.getClass().getSimpleName() + ": " + e.getMessage(); }
-            String failure = error;
-            runOnUiThread(() -> {
-                if (failure != null) { hideProgress(); notice("error", getString(R.string.import_failed), failure); }
-                else revealProgress(info.optString("name", dir.getName()), () -> { showGames(); after.run(); });
-            });
-        }, "wolfrium-reconvert").start();
+    /** Converts an imported game's data again in the background (GameConvert); `play` opens it when done. */
+    private void reconvert(File dir, boolean play) {
+        if (GameImport.busy() || !GameConvert.start(dir, play, convertListener)) { toast(R.string.convert_busy); return; }
+        convertListener.converting(dir);
     }
 
     private String engineVersion() {

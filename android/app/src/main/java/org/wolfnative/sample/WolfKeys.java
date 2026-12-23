@@ -41,12 +41,25 @@ final class WolfKeys {
         ANDROID.put(KeyEvent.KEYCODE_0, 111);
         for (int i = 0; i < 10; i++) ANDROID.put(KeyEvent.KEYCODE_F1 + i, 159 + i);
         ANDROID.put(KeyEvent.KEYCODE_F11, 187); ANDROID.put(KeyEvent.KEYCODE_F12, 188);
-        ANDROID.put(KeyEvent.KEYCODE_TAB, 115);
+        int[][] others = {
+            {KeyEvent.KEYCODE_TAB, 115}, {KeyEvent.KEYCODE_CTRL_LEFT, 129}, {KeyEvent.KEYCODE_CTRL_RIGHT, 257},
+            {KeyEvent.KEYCODE_ALT_LEFT, 156}, {KeyEvent.KEYCODE_ALT_RIGHT, 284}, {KeyEvent.KEYCODE_CAPS_LOCK, 158},
+            {KeyEvent.KEYCODE_BREAK, 297}, {KeyEvent.KEYCODE_MOVE_HOME, 299}, {KeyEvent.KEYCODE_SCROLL_LOCK, 170}, {KeyEvent.KEYCODE_NUM_LOCK, 169},
+            {KeyEvent.KEYCODE_MINUS, 112}, {KeyEvent.KEYCODE_LEFT_BRACKET, 126}, {KeyEvent.KEYCODE_RIGHT_BRACKET, 127},
+            {KeyEvent.KEYCODE_SEMICOLON, 139}, {KeyEvent.KEYCODE_COMMA, 151}, {KeyEvent.KEYCODE_PERIOD, 152}, {KeyEvent.KEYCODE_SLASH, 153},
+            {KeyEvent.KEYCODE_BACKSLASH, 143}, {KeyEvent.KEYCODE_NUMPAD_7, 171}, {KeyEvent.KEYCODE_NUMPAD_8, 172}, {KeyEvent.KEYCODE_NUMPAD_9, 173},
+            {KeyEvent.KEYCODE_NUMPAD_SUBTRACT, 174}, {KeyEvent.KEYCODE_NUMPAD_4, 175}, {KeyEvent.KEYCODE_NUMPAD_5, 176}, {KeyEvent.KEYCODE_NUMPAD_6, 177},
+            {KeyEvent.KEYCODE_NUMPAD_ADD, 178}, {KeyEvent.KEYCODE_NUMPAD_1, 179}, {KeyEvent.KEYCODE_NUMPAD_2, 180}, {KeyEvent.KEYCODE_NUMPAD_3, 181},
+            {KeyEvent.KEYCODE_NUMPAD_0, 182}, {KeyEvent.KEYCODE_NUMPAD_DOT, 183}, {KeyEvent.KEYCODE_NUMPAD_DIVIDE, 281}, {KeyEvent.KEYCODE_NUMPAD_MULTIPLY, 155}};
+        for (int[] o : others) ANDROID.put(o[0], o[1]);
     }
 
     private static void name(int code, String label) { NAMES.put(code, label); }
 
     static String label(int code) { String n = NAMES.get(code); return n != null ? n : String.valueOf(code); }
+
+    /** Every key with a name, by code. */
+    static java.util.Set<Integer> named() { return new TreeSet<>(NAMES.keySet()); }
 
     /** WOLF code of a physical key of an attached keyboard, or 0. */
     static int fromAndroid(int keyCode) { Integer c = ANDROID.get(keyCode); return c == null ? 0 : c; }

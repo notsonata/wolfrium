@@ -30,6 +30,7 @@
 .game-tabs {
   display: flex;
   flex-shrink: 0;
+  overflow-x: auto;
   padding-inline: calc(var(--gutter) - 6px);
 }
 .game-tabs button {
@@ -84,6 +85,8 @@ button.game-setting-label { min-height: 58px; }
   border-radius: 13px;
   padding: 3px;
 }
+/* Many options go onto further rows instead of being squeezed. */
+.game-switches.wrap { flex-wrap: wrap; }
 .game-switches button {
   flex: 1 1 auto;
   min-width: 0;

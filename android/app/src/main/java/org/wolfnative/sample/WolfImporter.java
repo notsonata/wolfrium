@@ -35,9 +35,46 @@ public final class WolfImporter {
      */
     public static final int CONVERTER_VERSION = 4;
 
-    /** Converts an imported game again from its extracted Data (archives were extracted at import). */
+    /** Converts an imported game again from its extracted Data (archives were extracted at import), beside the conversion in use. */
     public static JSONObject reconvert(File gameDir) throws Exception {
-        return WolfConverter.convert(new File(gameDir, "Data"), new File(gameDir, "json"), new File(gameDir, "root"));
+        File json = new File(gameDir, "json"), fresh = new File(gameDir, NEW_JSON), old = new File(gameDir, OLD_JSON);
+        synchronized (WolfImporter.class) {
+            restoreJson(gameDir);
+            if (!json.exists() && old.exists()) throw new IOException("json.old: cannot be restored"); // the only conversion left
+            converting = gameDir;
+        }
+        try { return replaceJson(gameDir, json, fresh, old); }
+        finally { synchronized (WolfImporter.class) { converting = null; } }
+    }
+
+    private static JSONObject replaceJson(File gameDir, File json, File fresh, File old) throws Exception {
+        delete(fresh);
+        JSONObject config;
+        try { config = WolfConverter.convert(new File(gameDir, "Data"), fresh, new File(gameDir, "root")); }
+        catch (Throwable e) { delete(fresh); throw e; } // the game goes on with the conversion it had
+        synchronized (WolfImporter.class) {
+            if (json.exists() && !json.renameTo(old)) { delete(fresh); throw new IOException("json: cannot be replaced"); }
+            if (!fresh.renameTo(json)) { old.renameTo(json); delete(fresh); throw new IOException("json.new: cannot be renamed"); }
+        }
+        delete(old);
+        return config;
+    }
+
+    private static final String NEW_JSON = "json.new", OLD_JSON = "json.old";
+    /** The game reconvert is working on (one at a time, see GameConvert). */
+    private static File converting;
+
+    /**
+     * After the app was killed during reconvert: puts the previous conversion back when there is none in use, and
+     * removes the folders left over. Nothing while that game is being converted.
+     */
+    public static synchronized void restoreJson(File gameDir) {
+        if (gameDir.equals(converting)) return;
+        File json = new File(gameDir, "json"), fresh = new File(gameDir, NEW_JSON), old = new File(gameDir, OLD_JSON);
+        if (!json.exists() && old.isDirectory()) old.renameTo(json);
+        if (!json.exists()) return; // the backup could not be put back: keep it
+        if (fresh.exists()) delete(fresh);
+        if (old.exists()) delete(old);
     }
 
     /** Extracts every archive and converts; returns game.json. Archives are deleted once extracted (saves space). */
@@ -108,7 +145,7 @@ public final class WolfImporter {
         File f = target;
         for (String part : relative.replace('\\', '/').split("/")) {
             if (part.isEmpty() || part.equals(".")) continue;
-            if (part.equals("..")) throw new IOException("Ruta no válida en el archivo: " + relative);
+            if (part.equals("..")) throw new IOException(AppLanguage.tr("Ruta no válida en el archivo: ", "Invalid path in the archive: ") + relative);
             f = child(f, part);
         }
         return f;
@@ -120,6 +157,15 @@ public final class WolfImporter {
         String[] names = dir.list();
         if (names != null) for (String n : names) if (n.equalsIgnoreCase(name)) return new File(dir, n);
         return exact;
+    }
+
+    /** Whether the failure is a full disk (Android: "write failed: ENOSPC (No space left on device)"). */
+    public static boolean noSpace(Throwable e) {
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            String m = String.valueOf(c.getMessage());
+            if (m.contains("ENOSPC") || m.contains("No space left")) return true;
+        }
+        return false;
     }
 
     /** Deletes a folder tree (used for a failed or removed import). */

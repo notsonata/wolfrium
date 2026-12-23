@@ -11,7 +11,7 @@ final class FrameClock {
         if (vsync <= last) return 0;
         long elapsed = Math.min(100_000_000L, vsync - last);
         last = vsync;
-        balance += elapsed * 60 * Math.min(4, Math.max(1, multiplier));
+        balance += elapsed * 60 * Math.min(8, Math.max(1, multiplier));
         int steps = (int)((balance + SECOND/2) / SECOND);
         balance -= steps * SECOND;
         return steps;
