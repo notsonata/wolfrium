@@ -9,7 +9,7 @@
     <string name="import_fonts">Importar fuentes (TTF, OTF, TTC)</string>
     <string name="fonts_result">Fuentes disponibles para todos los juegos al abrirlos de nuevo (%1$d de %2$d archivos).</string>
     <string name="about">Acerca de Wolfrium</string>
-    <string name="about_text">Motor nativo de Android para juegos de WOLF RPG Editor. Versión 0.3.0 (preliminar).\n\nCréditos:\n• UberWolf © 2023 Sinflower, MIT\n• Archivador de DX Library © Takumi Yamada\n• Retrom wolf-web 0.1.0, MPL 2.0, sin cambios (github.com/retrom-project/wolf-web)\n• Iconos Streamline Flex, CC BY 4.0\n• Componentes BoardUI, MIT\n• Fuente Inter, SIL OFL\n\nSin relación con SmokingWOLF, autor de WOLF RPG Editor.</string>
+    <string name="about_text">Motor nativo de Android para juegos de WOLF RPG Editor. Versión 0.4.0 (preliminar).\n\nCréditos:\n• UberWolf © 2023 Sinflower, MIT\n• Archivador de DX Library © Takumi Yamada\n• Retrom wolf-web 0.1.0, MPL 2.0, sin cambios (github.com/retrom-project/wolf-web)\n• Iconos Streamline Flex, CC BY 4.0\n• Componentes BoardUI, MIT\n• Fuente Inter, SIL OFL\n\nSin relación con SmokingWOLF, autor de WOLF RPG Editor.</string>
     <string name="ok">Aceptar</string>
     <string name="cancel">Cancelar</string>
     <string name="no_notifications">Sin novedades</string>
