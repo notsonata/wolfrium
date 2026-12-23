@@ -102,7 +102,7 @@ public class SaveTest {
         a.saveGame(file);
         String state = new JSONObject(text(file)).getJSONObject("state").toString();
 
-        SaveEditor editor = new SaveEditor(root, a.memory);
+        SaveEditor editor = new SaveEditor(root, a.memory, 932);
         JSONObject spec = editor.open(1);
         assertFalse(spec.toString(), spec.has("error"));
         assertTrue(spec.getJSONArray("variables").toString().contains("[\"2000005\",\"\",7]"));

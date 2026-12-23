@@ -9,7 +9,7 @@
     <string name="import_fonts">Importar fuentes (TTF, OTF, TTC)</string>
     <string name="fonts_result">Fuentes disponibles para todos los juegos al abrirlos de nuevo (%1$d de %2$d archivos).</string>
     <string name="about">Acerca de Wolfrium</string>
-    <string name="about_text">Motor nativo de Android para juegos de WOLF RPG Editor. Versión 0.4.0 (preliminar).\n\nCréditos:\n• UberWolf © 2023 Sinflower, MIT\n• Archivador de DX Library © Takumi Yamada\n• Retrom wolf-web 0.1.0, MPL 2.0, sin cambios (github.com/retrom-project/wolf-web)\n• Iconos Streamline Flex, CC BY 4.0\n• Componentes BoardUI, MIT\n• Fuente Inter, SIL OFL\n\nSin relación con SmokingWOLF, autor de WOLF RPG Editor.</string>
+    <string name="about_text">Motor nativo de Android para juegos de WOLF RPG Editor. Versión 0.4.0 (preliminar).\n\nCréditos:\n• UberWolf © 2023 Sinflower, MIT\n• WolfSave © Sinflower, MIT (formato de las partidas de PC)\n• Archivador de DX Library © Takumi Yamada\n• Retrom wolf-web 0.1.0, MPL 2.0, sin cambios (github.com/retrom-project/wolf-web)\n• Iconos Streamline Flex, CC BY 4.0\n• Componentes BoardUI, MIT\n• Fuente Inter, SIL OFL\n\nSin relación con SmokingWOLF, autor de WOLF RPG Editor.</string>
     <string name="ok">Aceptar</string>
     <string name="cancel">Cancelar</string>
     <string name="no_notifications">Sin novedades</string>
@@ -42,6 +42,16 @@
     <string name="installed_apk">APK instalada</string>
     <string name="welcome">Bienvenido a Wolfrium</string>
     <string name="welcome_text">Toca «+ Abrir directorio» y elige la carpeta de tu juego (la que tiene Game.exe). Wolfrium hace una copia; tu carpeta no se toca.\n\nMás consejos en el botón ?.</string>
+    <string name="saves_import">Importar partidas de PC</string>
+    <string name="saves_import_detail">SaveData01.sav… de la carpeta Save del juego</string>
+    <string name="saves_reading">Leyendo las partidas…</string>
+    <string name="saves_done">Partidas de PC importadas: %1$d.</string>
+    <string name="saves_how">Abre el juego y cárgalas desde su propio menú.</string>
+    <string name="saves_unread">Sin importar:</string>
+    <string name="saves_replace">¿Reemplazar partidas?</string>
+    <string name="saves_replace_text">Este juego ya tiene %1$s aquí. Si las reemplazas, el editor de trucos del juego puede recuperar las anteriores.</string>
+    <string name="saves_keep">Conservar las mías</string>
+    <string name="saves_replace_yes">Reemplazar</string>
     <string name="plugins">Plugins</string>
     <string name="plugin_install">Instalar plugin (.zip)</string>
     <string name="plugins_note">Los cambios se aplican al volver a abrir el juego.</string>

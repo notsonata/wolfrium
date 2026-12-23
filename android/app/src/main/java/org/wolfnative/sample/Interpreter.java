@@ -80,6 +80,8 @@ final class Interpreter {
         java.io.File saveFile(String name);
         void saveGame(java.io.File file) throws Exception;
         void loadGame(java.io.File file) throws Exception;
+        /** A save of this game, or one copied from the PC. */
+        default JSONObject readSave(java.io.File file) throws java.io.IOException { return SaveFile.read(file, 932); }
         /** 270 Remove (0), Insert (1), Replace (2) member `position` (1 = hero, measured) or Remove Graphic (3). */
         void partyGraphic(int op, int position, String graphic) throws Exception;
         /** 124 "Character" information (event id, -2 hero) in the manual's item order. */
@@ -1149,7 +1151,9 @@ final class Interpreter {
         if (partialFile == null || !name.equals(partialName)) {
             flushPartialSave();
             java.io.File file = host.saveFile(name);
-            partialSnapshot = file.exists() ? new JSONObject(new String(java.nio.file.Files.readAllBytes(file.toPath()), "UTF-8")) : null;
+            partialSnapshot = null;
+            if (file.exists()) try { partialSnapshot = host.readSave(file); }
+            catch (PcSave.Unreadable e) { host.approximate(code, file.getName() + ": " + e.getMessage()); } // the game sees no such save
             partialFile = file;
             partialName = name;
         }

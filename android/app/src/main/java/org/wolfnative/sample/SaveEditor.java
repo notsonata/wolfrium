@@ -15,14 +15,16 @@ import java.util.*;
 final class SaveEditor {
     private final Memory memory;
     private final File root;
+    private final int codePage;
     private final List<File> files = new ArrayList<>();
     private final Set<String> editable = new HashSet<>();
     private int selected;
     private JSONObject snapshot;
     private byte[] original;
 
-    SaveEditor(File directory, Memory memory) throws IOException {
+    SaveEditor(File directory, Memory memory, int codePage) throws IOException {
         this.memory = memory;
+        this.codePage = codePage;
         root = directory.getCanonicalFile();
         scan(root);
         files.sort(Comparator.comparing((File f) -> !isSystem(f))
@@ -42,17 +44,19 @@ final class SaveEditor {
     private static boolean isSystem(File f) { return f.getName().equalsIgnoreCase("System.sav"); }
     private File current() { return selected == 0 ? null : files.get(selected - 1); }
     private String relative(File file) { return root.toPath().relativize(file.toPath()).toString(); }
-    private File backup() {
-        return new File(new File(root.getParentFile(), "." + root.getName() + "-undo"), relative(current()) + ".bak");
+    private File backup() { return backup(root, relative(current())); }
+    /** The save a file had before the last edit or import; the editor can put it back. */
+    static File backup(File root, String relative) {
+        return new File(new File(root.getParentFile(), "." + root.getName() + "-undo"), relative + ".bak");
     }
 
     private static byte[] read(File f) throws IOException {
-        if (f.length() > 16 * 1024 * 1024) throw new IOException("Archivo demasiado grande");
+        if (f.length() > PcSave.MAX_BYTES) throw new IOException("Archivo demasiado grande");
         return Files.readAllBytes(f.toPath());
     }
 
-    private static JSONObject decode(byte[] bytes) throws Exception {
-        JSONObject obj = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+    private JSONObject decode(byte[] bytes) throws Exception {
+        JSONObject obj = SaveFile.parse(bytes, codePage);
         obj.getJSONObject("numbers");
         obj.getJSONObject("strings");
         if (obj.has("cdb")) obj.getJSONArray("cdb");
@@ -135,7 +139,7 @@ final class SaveEditor {
         } catch (Exception e) {
             editable.clear();
             snapshot = null;
-            spec.put("error",AppLanguage.tr("No se pudo leer esta partida. Usa un archivo de Wolfrium o una partida de PC ya convertida.","Could not read this save. Use a Wolfrium file or an already converted PC save."));
+            spec.put("error",AppLanguage.tr("No se pudo leer esta partida.","Could not read this save."));
         }
         return spec;
     }
@@ -180,6 +184,7 @@ final class SaveEditor {
 
     private void save(byte[] next) throws Exception {
         File file = current();
+        if (next.length > PcSave.MAX_BYTES) throw new IOException("Partida demasiado grande"); // it could not be opened again, nor put back
         if (!Arrays.equals(original,read(file))) throw new IOException("Partida modificada");
         replace(backup(),original);
         replace(file,next);

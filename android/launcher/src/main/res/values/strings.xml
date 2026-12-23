@@ -10,7 +10,7 @@
     <string name="import_fonts">Import fonts (TTF, OTF, TTC)</string>
     <string name="fonts_result">Fonts available to all games when reopened (%1$d of %2$d files).</string>
     <string name="about">About Wolfrium</string>
-    <string name="about_text">Native Android engine for WOLF RPG Editor games. Version 0.4.0 (preview).\n\nCredits:\n• UberWolf © 2023 Sinflower, MIT\n• DX Library archiver © Takumi Yamada\n• Retrom wolf-web 0.1.0, MPL 2.0, unmodified (github.com/retrom-project/wolf-web)\n• Streamline Flex icons, CC BY 4.0\n• BoardUI components, MIT\n• Inter font, SIL OFL\n\nNot affiliated with SmokingWOLF, creator of WOLF RPG Editor.</string>
+    <string name="about_text">Native Android engine for WOLF RPG Editor games. Version 0.4.0 (preview).\n\nCredits:\n• UberWolf © 2023 Sinflower, MIT\n• WolfSave © Sinflower, MIT (PC save format)\n• DX Library archiver © Takumi Yamada\n• Retrom wolf-web 0.1.0, MPL 2.0, unmodified (github.com/retrom-project/wolf-web)\n• Streamline Flex icons, CC BY 4.0\n• BoardUI components, MIT\n• Inter font, SIL OFL\n\nNot affiliated with SmokingWOLF, creator of WOLF RPG Editor.</string>
     <string name="ok">OK</string>
     <string name="cancel">Cancel</string>
     <string name="no_notifications">No notifications yet</string>
@@ -44,6 +44,16 @@
     <string name="installed_apk">Installed APK</string>
     <string name="welcome">Welcome to Wolfrium</string>
     <string name="welcome_text">Tap “+ Open folder” and choose your game\'s folder (the one with Game.exe). Wolfrium makes a copy; your folder is not changed.\n\nMore tips under the ? button.</string>
+    <string name="saves_import">Import PC saves</string>
+    <string name="saves_import_detail">SaveData01.sav… from the game\'s Save folder</string>
+    <string name="saves_reading">Reading the saves…</string>
+    <string name="saves_done">PC saves imported: %1$d.</string>
+    <string name="saves_how">Open the game and load them from its own menu.</string>
+    <string name="saves_unread">Not imported:</string>
+    <string name="saves_replace">Replace saves?</string>
+    <string name="saves_replace_text">This game already has %1$s here. If you replace them, the cheat editor of the game can put the previous ones back.</string>
+    <string name="saves_keep">Keep mine</string>
+    <string name="saves_replace_yes">Replace</string>
     <string name="plugins">Plugins</string>
     <string name="plugin_install">Install plugin (.zip)</string>
     <string name="plugins_note">Changes apply the next time the game is opened.</string>

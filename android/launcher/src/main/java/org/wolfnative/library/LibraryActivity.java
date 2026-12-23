@@ -59,6 +59,9 @@ public final class LibraryActivity extends Activity {
     private static final int PICK_PLUGIN = 4;
     /** The game whose plugin is being picked (PICK_PLUGIN); kept if Android recreates the library behind the picker. */
     private File pluginFor;
+    private static final int PICK_SAVES = 5;
+    /** The game whose PC saves are being picked (PICK_SAVES); kept as pluginFor. */
+    private File savesFor;
     /** Wolfrium's HTML/CSS screens (engine-assets/ui), shared with the game. */
     private org.wolfnative.sample.WebSheet sheet;
     private boolean progressShown;
@@ -79,10 +82,11 @@ public final class LibraryActivity extends Activity {
     }
     private final GameImport.Listener importListener = new GameImport.Listener() {
         @Override public void progress(String text) { showProgress(text); }
-        @Override public void done(File game, String name) {
+        @Override public void done(File game, String name, org.wolfnative.sample.SaveImport saves) {
             revealProgress(name, () -> {
                 showGames();
-                toast(getString(R.string.import_done, name));
+                if (saves != null) savesResult(saves);
+                else toast(getString(R.string.import_done, name));
             });
         }
         @Override public void failed(String message) {
@@ -223,6 +227,7 @@ public final class LibraryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null && state.getString("pluginFor") != null) pluginFor = new File(state.getString("pluginFor"));
+        if (state != null && state.getString("savesFor") != null) savesFor = new File(state.getString("savesFor"));
         // Own light/dark themes: the phone's forced dark mode (Honor HwForceDarkManager) must not repaint our views;
         // it blanked Wolfrium's fox in the library while scrolling.
         if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().getDecorView().setForceDarkAllowed(false);
@@ -407,6 +412,7 @@ public final class LibraryActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         if (pluginFor != null) out.putString("pluginFor", pluginFor.getPath());
+        if (savesFor != null) out.putString("savesFor", savesFor.getPath());
     }
 
     @Override protected void onPause() { super.onPause(); GameImport.attach(null); GameConvert.attach(null); hideProgress(); }
@@ -424,11 +430,7 @@ public final class LibraryActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == PICK_FONTS && result == RESULT_OK && data != null) {
-            HashSet<android.net.Uri> files = new HashSet<>();
-            if (data.getData() != null) files.add(data.getData());
-            android.content.ClipData clip = data.getClipData();
-            if (clip != null) for (int i=0; i<clip.getItemCount(); i++) files.add(clip.getItemAt(i).getUri());
-            files.remove(null);
+            HashSet<android.net.Uri> files = pickedFiles(data);
             if (files.isEmpty()) return;
             showProgress(getString(R.string.import_fonts));
             new Thread(() -> {
@@ -456,10 +458,89 @@ public final class LibraryActivity extends Activity {
             if (dir != null && result == RESULT_OK && data != null && data.getData() != null) installPlugin(dir, data.getData());
             return;
         }
+        if (request == PICK_SAVES) {
+            File dir = savesFor;
+            savesFor = null;
+            if (dir != null && result == RESULT_OK && data != null && !pickedFiles(data).isEmpty()) importSaves(dir, pickedFiles(data));
+            return;
+        }
         if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
         if (GameConvert.busy()) { toast(R.string.convert_busy); return; }
         GameImport.start(this, data.getData(), importListener);
         showProgress(getString(R.string.import_convert), null, true, null);
+    }
+
+    private static HashSet<android.net.Uri> pickedFiles(Intent data) {
+        HashSet<android.net.Uri> files = new HashSet<>();
+        if (data.getData() != null) files.add(data.getData());
+        android.content.ClipData clip = data.getClipData();
+        if (clip != null) for (int i=0; i<clip.getItemCount(); i++) files.add(clip.getItemAt(i).getUri());
+        files.remove(null);
+        return files;
+    }
+
+    // ---------------------------------------------------------------- saves of the PC player (engine: SaveImport)
+
+    private void pickSaves(File dir) {
+        savesFor = dir;
+        // Any type: .sav has none of its own.
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try { startActivityForResult(pick, PICK_SAVES); }
+        catch (android.content.ActivityNotFoundException ex) { savesFor = null; notice("error", getString(R.string.saves_import), ex.toString()); }
+    }
+
+    private void importSaves(File dir, HashSet<android.net.Uri> files) {
+        showProgress(getString(R.string.saves_reading), null, false, null, getString(R.string.saves_import));
+        new Thread(() -> {
+            org.wolfnative.sample.SaveImport saves = new org.wolfnative.sample.SaveImport(dir);
+            for (android.net.Uri uri : files) {
+                String name = fileName(uri);
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new java.io.FileNotFoundException(name);
+                    saves.add(name, in);
+                } catch (Exception e) { android.util.Log.w("Wolfrium", "Save", e); saves.unread.add(name + ": " + e.getMessage()); }
+            }
+            List<String> existing = saves.existing();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                hideProgress();
+                if (existing.isEmpty()) { writeSaves(saves, false); return; }
+                java.util.Collections.sort(existing);
+                sheet.show(org.wolfnative.sample.WebSheet.notice("warning", getString(R.string.saves_replace), getString(R.string.saves_replace_text, String.join(", ", existing)), null,
+                        "keep|" + getString(R.string.saves_keep) + "|ghost", "replace|" + getString(R.string.saves_replace_yes) + "|danger"), answer -> {
+                    if (!answer.optBoolean("closed")) return;
+                    writeSaves(saves, "replace".equals(answer.optString("id")));
+                });
+            });
+        }, "WolfriumSaves").start();
+    }
+
+    private void writeSaves(org.wolfnative.sample.SaveImport saves, boolean replace) {
+        new Thread(() -> {
+            String error = null;
+            try { saves.write(replace); }
+            catch (Exception e) { android.util.Log.e("Wolfrium", "Save", e); error = e.getClass().getSimpleName() + ": " + e.getMessage(); }
+            String failure = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (failure != null) notice("error", getString(R.string.saves_import), failure);
+                else savesResult(saves);
+            });
+        }, "WolfriumSaves").start();
+    }
+
+    private void savesResult(org.wolfnative.sample.SaveImport saves) {
+        String message = getString(R.string.saves_done, saves.written());
+        if (saves.written() > 0) message += "\n\n" + getString(R.string.saves_how);
+        if (!saves.unread.isEmpty()) message += "\n\n" + getString(R.string.saves_unread) + "\n" + String.join("\n", saves.unread);
+        notice(saves.unread.isEmpty() ? "success" : "warning", getString(R.string.saves_import), message);
+    }
+
+    private String fileName(android.net.Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (RuntimeException ignored) { } // a provider without names
+        return String.valueOf(uri.getLastPathSegment());
     }
 
     /** Saves the picked image as the game's picture (cover.jpg, cropped square, 512 px) and names it in wolfrium.json. */
@@ -744,6 +825,7 @@ public final class LibraryActivity extends Activity {
                     org.wolfnative.sample.WebSheet.item("native", "play", es ? "Jugar" : "Play", es ? "Tus partidas" : "Your saves")),
             org.wolfnative.sample.WebSheet.section(null,
                 org.wolfnative.sample.WebSheet.item("plugins", "plugin", getString(R.string.plugins), null),
+                org.wolfnative.sample.WebSheet.item("saves", "folder", getString(R.string.saves_import), getString(R.string.saves_import_detail)),
                 org.wolfnative.sample.WebSheet.item("reimport", "refresh", es ? "Reimportar" : "Import again", null),
                 org.wolfnative.sample.WebSheet.item("cover", "photo", es ? "Cambiar foto" : "Change picture", null)));
         org.wolfnative.sample.WebSheet.image(menu, org.wolfnative.sample.WebSheet.gameImage(this, dir));
@@ -754,6 +836,7 @@ public final class LibraryActivity extends Activity {
             else if ("retrom".equals(id)) openWeb(dir,title,id);
             else if ("reimport".equals(id)) reconvert(dir, false);
             else if ("plugins".equals(id)) showPlugins(dir);
+            else if ("saves".equals(id)) pickSaves(dir);
             else if ("cover".equals(id)) {
                 coverFor = dir;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");

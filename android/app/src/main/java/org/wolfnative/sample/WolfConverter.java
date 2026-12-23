@@ -106,6 +106,14 @@ final class WolfConverter {
         return new String(c);
     }
 
+    /** Text of a file of a converted game (a PC save): its code page, or what else the bytes can be. */
+    static String ansi(byte[] b, int codePage) {
+        if (codePage == 1252) return decode1252(b);
+        String s = strict(b, CP932);
+        if (s == null) s = strict(b, StandardCharsets.UTF_8);
+        return s == null ? new String(b, CP932) : s;
+    }
+
     /** Inverse of decode1252; null if the text has a character outside code page 1252. */
     static byte[] encode1252(String s) {
         byte[] out = new byte[s.length()];

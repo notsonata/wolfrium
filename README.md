@@ -134,7 +134,7 @@ Partly. WOLF 1 and 2 games have the best support; WOLF 3 and Pro games are in de
 No. Wolfrium is only for games made with WOLF RPG Editor (ウディタ / WOLF RPGエディター).
 
 **Can I use my PC saves?**
-Wolfrium keeps its own saves for each game, compatible with the game's save system.
+Yes, in beta. If the folder you import has a `Save` folder, its `.sav` files come with the game. For a game already in the library, tap it and choose **Import PC saves**. Then load them from the game's own menu. Variables, databases, party, map position, music and pictures are restored; map events start again from their map. Saves of WOLF Pro games with their own encryption are not supported, and Wolfrium's saves cannot be taken back to the PC.
 
 ## License
 

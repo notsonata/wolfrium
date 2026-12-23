@@ -60,6 +60,28 @@ public class GameImportTest {
         assertEquals(Collections.singletonList(""), games());
     }
 
+    /** The Save folder beside Data comes with the game; a file that cannot be read is named and the rest go in. */
+    @Test public void takesTheSavesOfTheFolder() throws Exception {
+        picked = temp.newFolder("Game");
+        file("Data/BasicData/Game.dat");
+        file("save/SaveData01.sav");
+        file("save/SaveData02.sav");
+        file("save/readme.txt");
+        java.nio.file.Files.write(new File(picked, "save/SaveData01.sav").toPath(), "{\"numbers\":{},\"strings\":{}}".getBytes("UTF-8"));
+        File game = temp.newFolder("imported");
+        GameImport.FileTree tree = new GameImport.FileTree(picked);
+        org.wolfnative.sample.SaveImport saves = GameImport.saves(tree, tree.children(tree.root()), game);
+        assertEquals(1, saves.written());
+        assertEquals(saves.unread.toString(), 1, saves.unread.size());
+        assertTrue(saves.unread.get(0).startsWith("SaveData02.sav: "));
+        assertTrue(new File(game, "saves/Save/SaveData01.sav").isFile());
+
+        picked = temp.newFolder("Without");
+        file("Data/BasicData/Game.dat");
+        tree = new GameImport.FileTree(picked);
+        assertEquals(null, GameImport.saves(tree, tree.children(tree.root()), game));
+    }
+
     @Test public void spaceNeededLeavesRoomForExtractionAndConversion() {
         long mb = 1 << 20;
         assertEquals((100 + 128) * mb, GameImport.spaceNeeded(100 * mb, 0));

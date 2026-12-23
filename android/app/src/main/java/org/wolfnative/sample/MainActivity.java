@@ -2014,10 +2014,37 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             file.getName() + "\n" + e, T("ok|Cerrar|primary", "ok|Close|primary")), a -> { uiBlocked = false; immersive(); });
     }
 
+    @Override public JSONObject readSave(File file) throws IOException { return SaveFile.read(file, config.optInt("textCodePage", 932)); }
+
+    /** A PC save can be from another version of the game, or from another game: its map must exist and hold the hero. */
+    void fitToGame(JSONObject snap) throws Exception {
+        JSONObject state = snap.getJSONObject("state");
+        JSONArray setting = rows(0).optJSONArray(state.optInt("map", -1));
+        String path = setting == null ? "" : setting.optString(0).replace('\\', '/'), file = path.substring(path.lastIndexOf('/') + 1);
+        JSONObject found = null;
+        for (int i = 0; i < maps.length() && found == null; i++) if (maps.getJSONObject(i).getString("file").equalsIgnoreCase(file)) found = maps.getJSONObject(i).has("error") ? null : mapAt(i);
+        if (found == null) throw new PcSave.Unreadable(T("Esta partida está en un mapa que este juego no tiene. Puede ser de otro juego o de otra versión.", "This save is on a map this game does not have. It may be from another game or another version of it."));
+        int w = found.getInt("width"), h = found.getInt("height");
+        if (state.optInt("mapWidth", w) != w || state.optInt("mapHeight", h) != h)
+            record(T("Partida de PC de otra versión del juego: el mapa tenía otro tamaño", "PC save from another version of the game: its map had another size"));
+        state.put("x", Math.floorMod(state.optInt("x"), w * 2)).put("y", Math.floorMod(state.optInt("y"), h * 2));
+    }
+
+    /** The event that asked for the load has ended, so the game goes back to its title. */
+    void loadFailed(File file, PcSave.Unreadable e) {
+        record(T("Partida no cargada: ", "Game not loaded: ") + file.getName() + " · " + e.getMessage());
+        if (uiBlocked || sheet == null) { restart(); return; }
+        uiBlocked = true;
+        sheet.show(WebSheet.notice("error", T("No se pudo cargar la partida", "The game could not be loaded"), e.getMessage(), file.getName(),
+            T("ok|Volver al título|primary", "ok|Back to the title|primary")), a -> { immersive(); restart(); });
+    }
+
     /** Applied after the current frame: replaces variables, the changeable DB and the position. */
     @Override public void loadGame(File file) throws Exception {
         if (dryRun) return;
-        JSONObject snap = new JSONObject(new String(java.nio.file.Files.readAllBytes(file.toPath()), "UTF-8"));
+        JSONObject snap;
+        try { snap = readSave(file); if (snap.has("pc")) fitToGame(snap); }
+        catch (PcSave.Unreadable e) { handler.post(() -> loadFailed(file, e)); return; }
         handler.post(() -> {
             try {
                 Bitmap before = game == null ? null : game.captureScene();
@@ -3144,7 +3171,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
 
     void openCheats() {
         uiBlocked = editingValues = true;
-        try { showCheats(new SaveEditor(saveRoot(), memory), 0, null); }
+        try { showCheats(new SaveEditor(saveRoot(), memory, config.optInt("textCodePage", 932)), 0, null); }
         catch (Exception ex) { editorFailed(ex); }
     }
 

@@ -27,7 +27,8 @@ import java.util.Locale;
 final class GameImport {
     interface Listener {
         void progress(String text);
-        void done(File game, String name);
+        /** saves: what happened with the PC saves of the folder, null when it had none. */
+        void done(File game, String name, org.wolfnative.sample.SaveImport saves);
         void failed(String message);
     }
 
@@ -198,6 +199,21 @@ final class GameImport {
         }
     }
 
+    /** Reads the saves of the PC player (the Save folder beside Game.exe) for the imported game. Null: none. */
+    static org.wolfnative.sample.SaveImport saves(Tree t, List<Node> kids, File game) throws Exception {
+        Node folder = named(kids, "Save", true);
+        if (folder == null) return null;
+        org.wolfnative.sample.SaveImport saves = null;
+        for (Node n : t.children(folder)) {
+            if (n.dir || !org.wolfnative.sample.SaveImport.isSave(n.name)) continue;
+            if (saves == null) saves = new org.wolfnative.sample.SaveImport(game);
+            try (InputStream in = t.open(n)) { saves.add(n.name, in); }
+            catch (java.io.IOException e) { saves.unread.add(n.name + ": " + e.getMessage()); }
+        }
+        if (saves != null) saves.write(true);
+        return saves;
+    }
+
     // ---------------------------------------------------------------- import
 
     private static void run(Context c, Uri tree) { run(c, new SafTree(c.getContentResolver(), tree)); }
@@ -279,11 +295,15 @@ final class GameImport {
                     } catch (Exception ignored) { /* Optional metadata. A Data-only import is valid too. */ }
                 }
             }
+            org.wolfnative.sample.SaveImport saves = null;
+            if (gameFolder != null) try { saves = saves(t, kids, work); }
+            catch (Exception e) { android.util.Log.w("Wolfrium", "PC saves", e); } // the game is whole without them
             java.nio.file.Files.write(new File(work, "wolfrium.json").toPath(), info.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             File target = org.wolfnative.sample.WolfImporter.newGameDir(games, name);
             if (!work.renameTo(target)) throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("No se pudo mover el juego importado", "Could not move the imported game"));
             File game = target;
-            finish(l -> l.done(game, name));
+            org.wolfnative.sample.SaveImport pcSaves = saves;
+            finish(l -> l.done(game, name, pcSaves));
         } catch (Throwable e) {
             if (work != null) org.wolfnative.sample.WolfImporter.delete(work);
             String message = e instanceof UserError ? e.getMessage()

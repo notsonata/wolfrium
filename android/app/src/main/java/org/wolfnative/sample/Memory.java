@@ -87,7 +87,7 @@ final class Memory {
         }
     }
 
-    private static long mapKey(int mapId, int eventId, int n) { return (1L << 40) | ((long) mapId << 24) | (eventId * 10L + n); }
+    static long mapKey(int mapId, int eventId, int n) { return (1L << 40) | ((long) mapId << 24) | (eventId * 10L + n); }
     private static boolean cselfIsString(int n) { return n >= 5 && n <= 9; }
 
     int get(int a, Ctx c) {
@@ -251,7 +251,9 @@ final class Memory {
             Object[][] rows = db[1].rows.get(t);
             for (int d = 0; d < type.length() && d < rows.length; d++) {
                 JSONArray row = type.getJSONArray(d);
-                for (int f = 0; f < row.length() && f < rows[d].length; f++) rows[d][f] = row.get(f);
+                // A save from another version of the game can have a text where this one has a number: keep the start value.
+                for (int f = 0; f < row.length() && f < rows[d].length; f++)
+                    if (row.get(f) instanceof Number == db[1].numeric(t, f)) rows[d][f] = row.get(f);
             }
         }
     }
