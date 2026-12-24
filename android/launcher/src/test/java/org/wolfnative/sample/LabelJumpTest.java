@@ -74,4 +74,32 @@ public class LabelJumpTest {
         assertEquals(1, value(OTHER));
         assertEquals(1, value(TWO));
     }
+
+    /** Games ship with jumps to labels that are not in the event (also with an empty name): the event goes on. */
+    @Test public void aLabelThatDoesNotExistIsIgnored() throws Exception {
+        add(0, 212, "[]", "other").count(0, ONE).add(0, 213, "[]", "").count(0, TWO).add(0, 213, "[]", "missing").count(0, OTHER);
+        run();
+        assertEquals(1, value(ONE));
+        assertEquals(1, value(TWO));
+        assertEquals(1, value(OTHER));
+        assertEquals("both jumps are in the log: " + a.issues, 2, a.issues.keySet().stream().filter(i -> i.contains("213")).count());
+    }
+
+    /** Inside a branch, going on means the rest of that case and not the other cases. */
+    @Test public void anIgnoredJumpStaysInItsBranch() throws Exception {
+        add(0, 111, "[17," + COUNT + ",0,2]");
+        add(0, 401, "[1]").add(1, 213, "[]", "").count(1, ONE).add(1, 0, "[]").add(0, 420, "[0]").count(1, OTHER).add(1, 0, "[]").add(0, 499, "[]").count(0, TWO);
+        run();
+        assertEquals(1, value(ONE));
+        assertEquals(0, value(OTHER));
+        assertEquals(1, value(TWO));
+    }
+
+    /** An empty name is still a name when the event has such a label. */
+    @Test public void anEmptyLabelThatExistsIsFound() throws Exception {
+        add(0, 213, "[]", "").count(0, OTHER).add(0, 212, "[]", "").count(0, ONE);
+        run();
+        assertEquals(0, value(OTHER));
+        assertEquals(1, value(ONE));
+    }
 }

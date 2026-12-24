@@ -675,7 +675,8 @@ final class Interpreter {
                 return;
             }
         }
-        throw new Unsupported(213, T("Etiqueta no encontrada: ", "Label not found: ") + label);
+        // Games ship with leftover jumps like this one (also with an empty name); the event goes on with the next command.
+        host.approximate(213, T("Salto ignorado a una etiqueta inexistente: ", "Ignored jump to a label that does not exist: ") + label);
     }
 
     /** What a branch has chosen when it runs this case (401, 402, 420 or 421). */
