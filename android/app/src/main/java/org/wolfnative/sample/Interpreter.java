@@ -454,8 +454,7 @@ final class Interpreter {
             }
             case 112: f.branch(depth, stringCondition(f, a, s)); break;
             case 401: case 402: case 420: case 421: {
-                int target = code <= 402 ? a.getInt(0) : code == 420 ? NO_MATCH : CHOICE_CANCEL;
-                if (f.branch(depth) != target) skipChildren(f, depth);
+                if (f.branch(depth) != caseValue(code, a)) skipChildren(f, depth);
                 break;
             }
             case 499: f.branch(depth, Integer.MIN_VALUE); break;
@@ -467,7 +466,7 @@ final class Interpreter {
                 boolean waits = (flags & 0x80) != 0 && ((flags & 0xF00) != 0x300 || flags >>> 16 == 1);
                 // What one wait took never answers the event's next one: Game.exe reads the keys for a waiting command from
                 // the frame after the one it is reached in (3.739 0xA19FE0, as documented by CrySirror). Without it, a loop
-                // that takes a letter or a click and goes back to wait read the same press for ever (name entry of "MY…").
+                // that takes a letter or a click and goes back to wait read the same press for ever.
                 long now = host.frame();
                 int value = waits && now >= 0 && now == inputFrame ? 0 : host.key(flags, a.optInt(2, 0)); // reading a press uses it up
                 if (waits && value == 0) { f.pc--; waitFrames = 1; return; }
@@ -679,9 +678,15 @@ final class Interpreter {
         throw new Unsupported(213, T("Etiqueta no encontrada: ", "Label not found: ") + label);
     }
 
+    /** What a branch has chosen when it runs this case (401, 402, 420 or 421). */
+    private static int caseValue(int code, JSONArray args) throws Exception { return code <= 402 ? args.getInt(0) : code == 420 ? NO_MATCH : CHOICE_CANCEL; }
+
     /** A label may skip a loop opener or change loops without changing indentation.
      * A counted loop entered that way runs only the remainder of this iteration.
-     * Active ancestors retain their counters. */
+     * Active ancestors retain their counters.
+     * The branches around the label count as taken in the case that holds it: when that case ends, the others are
+     * skipped. With the state from before the jump, an "else" that jumps into its "if" ran again for ever (name entry
+     * of "MY…", common 562). */
     private static void enterLabel(Frame f, int dest, int depth) throws Exception {
         if (depth <= 0) { f.loops.clear(); return; }
         ArrayDeque<Loop> enclosing = new ArrayDeque<>();
@@ -693,6 +698,7 @@ final class Interpreter {
             if (d>=depth) continue;
             depth=d;
             int code=cmd.getInt("code");
+            if (code==401 || code==402 || code==420 || code==421) f.branch(d, caseValue(code, cmd.getJSONArray("args")));
             if (code!=170 && code!=179) continue;
             Loop active=null;
             for (Loop loop:f.loops) if (loop.start==j+1) { active=loop; break; }
