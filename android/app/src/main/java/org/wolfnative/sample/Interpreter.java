@@ -62,6 +62,8 @@ final class Interpreter {
         /** 280 map shake; flags encode power, speed, orientation and stop. */
         void mapShake(int flags, int duration);
         int key(int flags, int keyCode) throws Unsupported;
+        /** The frame of the game being run; -1 if not known. */
+        default long frame() { return -1; }
         void autoInput(int flags, int keyCode) throws Unsupported;
         void inputToggle(int flags, int keyCode) throws Unsupported;
         /** 105 Force Close Message. */
@@ -206,6 +208,8 @@ final class Interpreter {
     final boolean background;
     final ArrayDeque<Frame> stack = new ArrayDeque<>();
     int waitFrames;
+    /** The frame in which this event's last "wait for input" got its input. */
+    private long inputFrame = -1;
     boolean blocked, waitRoutes;
     private int choiceDepth;
     private Frame choiceFrame;
@@ -226,6 +230,44 @@ final class Interpreter {
         Iterator<Frame> it = stack.iterator();
         it.next();
         while (it.hasNext()) { Frame caller = it.next(); s.append(T("\n  llamado desde ", "\n  called from ")).append(caller.origin).append(T(" · línea ", " · line ")).append(Math.max(0, caller.pc - 1)); }
+        return s.toString();
+    }
+
+    /** For the log of a long loop: the next commands run, as "event:first-last". */
+    private StringBuilder path;
+    private int pathLeft, pathEvent, pathAt;
+    void followPath() { if (path == null) { path = new StringBuilder(); pathLeft = 5000; pathAt = -2; } }
+    private void follow(Frame f) {
+        if (f.ctx.ceId != pathEvent || f.pc != pathAt + 1) path.append(pathAt < 0 ? "" : "-" + pathAt).append(path.length() - path.lastIndexOf("\n") > 150 ? "\n" : " ").append(f.ctx.ceId).append(':').append(f.pc);
+        pathEvent = f.ctx.ceId; pathAt = f.pc;
+        if (--pathLeft == 0) path.append('-').append(pathAt);
+    }
+    /** What followPath asked for, once it is complete. */
+    String takePath() {
+        if (path == null || pathLeft > 0 || path.length() == 0) return null;
+        String s = path.toString();
+        path.setLength(0);
+        return s;
+    }
+
+    /** For the log of a long loop: the commands and variables of the events it may be going round in. */
+    String listing() {
+        StringBuilder s = new StringBuilder();
+        java.util.HashSet<JSONArray> seen = new java.util.HashSet<>();
+        for (Frame f : stack) {
+            if (!seen.add(f.cmds) || s.length() > 90000) continue;
+            int at = Math.max(0, f.pc - 1);
+            s.append("Commands of ").append(f.origin).append('\n');
+            if (f != stack.peek()) values(s, f, at);
+            for (int i = Math.max(0, at - 400); i < Math.min(f.cmds.length(), at + 400) && s.length() < 100000; i++) {
+                JSONObject c = f.cmds.optJSONObject(i);
+                if (c == null) continue;
+                String line = c.optInt("code") + " " + c.optJSONArray("args") + " " + c.optJSONArray("strings");
+                s.append(i == at ? " > " : "   ").append(i).append(": ");
+                for (int d = c.optInt("depth"); d > 0; d--) s.append(' ');
+                s.append(line.length() > 300 ? line.substring(0, 300) + "…" : line).append('\n');
+            }
+        }
         return s.toString();
     }
 
@@ -331,6 +373,7 @@ final class Interpreter {
             Frame f = stack.peek();
             if (f.pc >= f.cmds.length()) { pop(); continue; }
             ran++;
+            if (pathLeft > 0) follow(f);
             checked(f, f.cmds.getJSONObject(f.pc++));
         }
         return ran;
@@ -373,7 +416,7 @@ final class Interpreter {
             case 106: host.debugText(m.expand(s.optString(0, ""), f.ctx)); break;
             case 107: break;
             case 101:
-                if (!host.message(this, m.expand(s.optString(0, ""), f.ctx))) { f.pc--; return; }
+                if (!host.message(this, m.expand(s.optString(0, ""), f.ctx))) { f.pc--; waitFrames = 1; return; } // another one is open
                 blocked = true; break;
             case 102: {
                 // Empty options are not shown, and the others keep their slot: My Cool Maid's 10-slot question menu
@@ -394,7 +437,7 @@ final class Interpreter {
                 int preset = m.get(9000007, f.ctx), cursor = -1;
                 for (int i = 0; i < shown; i++) if (slots[i] == preset) cursor = i;
                 choiceKeys = a.getInt(0) & 0x700;
-                if (!host.choices(this, options, hasCase(f, depth, 421), cursor)) { f.pc--; return; }
+                if (!host.choices(this, options, hasCase(f, depth, 421), cursor)) { f.pc--; waitFrames = 1; return; }
                 choiceSlots = java.util.Arrays.copyOf(slots, shown);
                 choiceFrame = f; choiceDepth = depth; blocked = true; break;
             }
@@ -419,9 +462,16 @@ final class Interpreter {
             case 121: variable(f, a); break;
             case 122: string(f, a, s); break;
             case 123: {
-                int flags = a.optInt(1, 0), value = host.key(flags, a.optInt(2, 0));
+                int flags = a.optInt(1, 0);
                 // Wait For Input (bit 7 of the options byte): the command repeats every frame until a key fires.
-                if (value == 0 && (flags & 0x80) != 0 && ((flags & 0xF00) != 0x300 || flags >>> 16 == 1)) { f.pc--; waitFrames = 1; return; }
+                boolean waits = (flags & 0x80) != 0 && ((flags & 0xF00) != 0x300 || flags >>> 16 == 1);
+                // What one wait took never answers the event's next one: Game.exe reads the keys for a waiting command from
+                // the frame after the one it is reached in (3.739 0xA19FE0, as documented by CrySirror). Without it, a loop
+                // that takes a letter or a click and goes back to wait read the same press for ever (name entry of "MY…").
+                long now = host.frame();
+                int value = waits && now >= 0 && now == inputFrame ? 0 : host.key(flags, a.optInt(2, 0)); // reading a press uses it up
+                if (waits && value == 0) { f.pc--; waitFrames = 1; return; }
+                if (waits) inputFrame = now;
                 if (TRACE != null && value != 0) TRACE.accept("KEY 0x" + Integer.toHexString(flags) + " -> " + value + " @ " + f.origin + ":" + (f.pc - 1));
                 m.set(a.getInt(0), value, f.ctx);
                 break;
@@ -1349,7 +1399,7 @@ final class Interpreter {
         int dest = (flags & 0x10) != 0 ? m.get(a.getInt(0), f.ctx) : a.getInt(0);
         String left = m.getS(dest, f.ctx);
         if (source == 3) {
-            if (!host.keyboard(this, (flags & 0x2000) != 0 ? left : "", Math.max(1, a.optInt(2, 30)), (flags & 0x1000) != 0)) { f.pc--; return; }
+            if (!host.keyboard(this, (flags & 0x2000) != 0 ? left : "", Math.max(1, a.optInt(2, 30)), (flags & 0x1000) != 0)) { f.pc--; waitFrames = 1; return; }
             textDest = dest; textCtx = f.ctx; blocked = true;
             return;
         }

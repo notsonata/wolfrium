@@ -12,13 +12,13 @@ import java.util.function.Supplier;
  * the disk every few seconds, for the same reason.
  */
 final class FreezeWatch {
-    static final int LIMIT = 2500, SAMPLES = 12, LOOK = 500, SAVE = 3000;
+    static final int LIMIT = 2500, SAMPLES = 12, ALL_SAMPLES = 40, LOOK = 500, SAVE = 3000;
 
     private final GameLog log;
     private final Consumer<Runnable> main;
     private final Supplier<String> where;
     private volatile int answered;
-    private int asked, samples;
+    private int asked, samples, allSamples;
     private long askedAt, next, savedAt;
     private Thread thread;
 
@@ -42,7 +42,8 @@ final class FreezeWatch {
             return;
         }
         long late = now - askedAt;
-        if (late < LIMIT || samples >= SAMPLES || now < next) return;
+        if (late < LIMIT || samples >= SAMPLES || allSamples >= ALL_SAMPLES || now < next) return; // the first ones say enough: the file has a limit
+        allSamples++;
         next = now + (++samples < 5 ? 1000 : 10000);
         String place;
         try { place = where.get(); } catch (Throwable e) { place = "? " + e; } // read while it may be changing

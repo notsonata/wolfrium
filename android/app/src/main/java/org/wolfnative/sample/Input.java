@@ -28,8 +28,6 @@ final class Input {
     final Set<Integer> keysHeld = java.util.concurrent.ConcurrentHashMap.newKeySet(), keysTapped = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Set<Integer> keysNow = new HashSet<>(), keysBefore = new HashSet<>();
 
-    /** A key button went down this frame (Input Key "wait" needs a new press). */
-    boolean newKey() { for (int k : keysNow) if (!keysBefore.contains(k)) return true; return false; }
     /** Frame of the last press of each basic bit, for the wait-for-input repeat. */
     private final long[] pressFrame = new long[8];
     /** Frame in which each bit last fired a wait-for-input read: one press is delivered once, even if the game
@@ -156,15 +154,26 @@ final class Input {
         return fire;
     }
 
+    /** Keyboard codes that went down this frame, for "wait for input": a key still held from before does not answer. */
+    Set<Integer> newKeys() {
+        Set<Integer> k = new HashSet<>(keysNow);
+        k.removeAll(keysBefore);
+        if (!keyboardOff) addBasic(k, now & ~before);
+        k.removeAll(keysOff);
+        return k;
+    }
+
+    private static void addBasic(Set<Integer> k, int bits) {
+        if ((bits & OK) != 0) for (int c : OK_KEYS) k.add(c);
+        if ((bits & CANCEL) != 0) for (int c : CANCEL_KEYS) k.add(c);
+        if ((bits & SUB) != 0) for (int c : SUB_KEYS) k.add(c);
+    }
+
     /** Keyboard codes held this frame (on-screen buttons map to their keyboard keys) plus automatic ones. */
     Set<Integer> keys() {
         Set<Integer> k = new HashSet<>(autoKeys);
         k.addAll(keysNow);
-        if (!keyboardOff) {
-            if ((now & OK) != 0) for (int c : OK_KEYS) k.add(c);
-            if ((now & CANCEL) != 0) for (int c : CANCEL_KEYS) k.add(c);
-            if ((now & SUB) != 0) for (int c : SUB_KEYS) k.add(c);
-        }
+        if (!keyboardOff) addBasic(k, now);
         k.removeAll(keysOff);
         return k;
     }

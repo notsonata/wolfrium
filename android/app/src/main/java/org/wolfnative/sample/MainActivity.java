@@ -898,9 +898,14 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             // (2.22 FUN_0044ef40: "if (500000 < counter) { counter = 0; ...; wait = 5; }"). Measured: 100000 loop
             // iterations take 5 frames, 200000 take 10.
             if (ran >= left && !in.finished()) {
-                if (reported.size() < 50 && reported.add(in.name)) log.error("Long loop: " + ran + " commands in one frame", in.report(), null);
+                if (reported.size() < 50 && reported.add(in.name)) {
+                    log.error("Long loop: " + ran + " commands in one frame", in.report() + "Input: basic " + input.now + ", keys " + input.keys() + ", mouse " + input.readMouse(0x70) + "\n" + in.listing(), null);
+                    in.followPath();
+                }
                 in.waitFrames = 5; frameCommands = 0;
             }
+            String path = in.takePath();
+            if (path != null) log.error("Commands run after the long loop", path, null);
         }
         catch (Interpreter.Unsupported u) { failed(in, u.code, u.getMessage(), u); }
         catch (Exception e) { Log.e(TAG, "Interpreter", e); failed(in, -1, e.toString(), e); }
@@ -1825,6 +1830,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
      * 2 pad, 3 mouse; bit 4 specific key). Basic options: bits 0-3 direction set, 0x10 Confirm, 0x20 Cancel, 0x40 Sub-Key.
      * Results (manual): directions 1-9 as the numpad, Confirm 10, Cancel 11, Sub-Key 12, keyboard 100~, pad 300~.
      */
+    @Override public long frame() { return frameCount; }
     @Override public int key(int flags, int keyCode) throws Interpreter.Unsupported {
         int opt = flags & 0xFF, type = (flags >> 8) & 15;
         boolean wait = (opt & 0x80) != 0, specific = (flags & 0x1000) != 0;
@@ -1859,16 +1865,16 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             }
             case 1: case 2: {
                 java.util.Set<Integer> keys;
-                if (type == 1) keys = input.keys();
+                if (type == 1) keys = wait ? input.newKeys() : input.keys();
                 else {
+                    int buttons = wait ? input.now & ~input.before : input.now;
                     keys = new java.util.HashSet<>();
                     if (!input.padOff) {
-                        if ((input.now & Input.OK) != 0) keys.add(memory.get(9000055, ctx));
-                        if ((input.now & Input.CANCEL) != 0) keys.add(memory.get(9000056, ctx));
-                        if ((input.now & Input.SUB) != 0) keys.add(memory.get(9000057, ctx));
+                        if ((buttons & Input.OK) != 0) keys.add(memory.get(9000055, ctx));
+                        if ((buttons & Input.CANCEL) != 0) keys.add(memory.get(9000056, ctx));
+                        if ((buttons & Input.SUB) != 0) keys.add(memory.get(9000057, ctx));
                     }
                 }
-                if (wait && (input.now & ~input.before & (Input.OK | Input.CANCEL | Input.SUB)) == 0 && !(type == 1 && input.newKey())) return 0;
                 if (specific) return keys.contains(keyCode) ? keyCode : 0;
                 int best = 0;
                 for (int k : keys) if (k > 0 && (best == 0 || k < best)) best = k;

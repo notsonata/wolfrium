@@ -55,7 +55,8 @@ public class GameLogTest {
         a.runInterpreter(in);
         String log = text(file);
         assertEquals(log, 2, log.split("Long loop", -1).length);
-        assertTrue(log, log.contains("Common 9 endless"));
+        assertTrue(log, log.contains("Common 9 endless") && log.contains("Commands of Common 9 endless"));
+        assertTrue(log, log.contains("Commands run after the long loop") && log.contains(" 9:1-2 9:1-2"));
     }
 
     @Test public void theCallersAreListed() throws Exception {

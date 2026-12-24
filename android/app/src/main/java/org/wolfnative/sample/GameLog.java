@@ -84,10 +84,12 @@ public final class GameLog {
     /** The steps so far, without the details: written many times in a game. */
     synchronized void save() {
         if (file == null || steps.isEmpty()) return;
-        StringBuilder s = new StringBuilder();
-        if (!introduced) for (String line : about) s.append(line).append('\n');
-        for (String line : steps) s.append(line).append('\n');
-        if (append(file, s.toString())) { steps.clear(); introduced = true; }
+        try {
+            StringBuilder s = new StringBuilder();
+            if (!introduced) for (String line : about) s.append(line).append('\n');
+            for (String line : steps) s.append(line).append('\n');
+            if (append(file, s.toString())) { steps.clear(); introduced = true; }
+        } catch (OutOfMemoryError full) { } // the game may still recover
     }
 
     synchronized void flush() { endRepeats(); last = null; write(""); }
