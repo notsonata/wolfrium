@@ -44,6 +44,8 @@ public final class GameLog {
 
     /** The log of a game in the library. */
     public static File of(File game) { return new File(game, "log.txt"); }
+    /** The report of "Check game" (GameCheck), sent along with the log. */
+    public static File checkOf(File game) { return new File(game, "check.txt"); }
     /** The log of imports: a game that could not be imported has no folder. */
     public static File ofImports(Context c) { return new File(c.getFilesDir(), "import-log.txt"); }
 
@@ -196,13 +198,30 @@ public final class GameLog {
             + " · " + Runtime.getRuntime().maxMemory() / (1 << 20) + " MB";
     }
 
+    static final int MAX_TEXT = 60000, MAX_CHECK_TEXT = 20000;
+
+    /**
+     * What "Save log" sends: the game check, then the log. As text (Android before 10) its size is limited: the
+     * check gives its beginning and the log its end.
+     */
+    static String outgoing(String check, String log, boolean asText) {
+        if (asText && check.length() > MAX_CHECK_TEXT) check = check.substring(0, MAX_CHECK_TEXT);
+        String first = check.isEmpty() ? "" : check + "\n==== LOG ====\n";
+        if (asText) log = log.substring(Math.max(0, log.length() - (MAX_TEXT - first.length())));
+        return first + log;
+    }
+
     /**
      * Saves a copy in Download/Wolfrium and offers to send it. Before Android 10 there is no permission to write there,
      * so its end is sent as text. Returns what to tell the player.
      */
     public static String share(Activity a, File log, String game) {
         try {
-            byte[] content = Files.readAllBytes(log.toPath());
+            File report = checkOf(log.getParentFile());
+            // Only a game's log has one; a game never played may have nothing but the check.
+            String check = log.getName().equals("log.txt") && report.isFile() ? new String(Files.readAllBytes(report.toPath()), StandardCharsets.UTF_8) : "";
+            String history = check.isEmpty() || log.isFile() ? new String(Files.readAllBytes(log.toPath()), StandardCharsets.UTF_8) : "";
+            byte[] content = outgoing(check, history, Build.VERSION.SDK_INT < 29).getBytes(StandardCharsets.UTF_8);
             Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain");
             String name = "Wolfrium-log-" + game.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_") + "-" + time("yyyyMMdd-HHmmss") + ".txt", told;
             if (Build.VERSION.SDK_INT >= 29) {
@@ -216,8 +235,7 @@ public final class GameLog {
                 send.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).setClipData(ClipData.newRawUri(name, uri));
                 told = AppLanguage.tr("Registro guardado en Descargas › Wolfrium", "Log saved to Downloads › Wolfrium");
             } else {
-                String text = new String(content, StandardCharsets.UTF_8);
-                send.putExtra(Intent.EXTRA_TEXT, text.substring(Math.max(0, text.length() - 60000)));
+                send.putExtra(Intent.EXTRA_TEXT, new String(content, StandardCharsets.UTF_8));
                 told = AppLanguage.tr("Elige a dónde enviar el registro", "Choose where to send the log");
             }
             try { a.startActivity(Intent.createChooser(send, name)); } catch (RuntimeException noApp) {

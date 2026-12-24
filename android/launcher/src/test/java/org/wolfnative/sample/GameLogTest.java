@@ -113,6 +113,20 @@ public class GameLogTest {
         assertTrue("cut in the middle of a line", text(file).startsWith("line "));
     }
 
+    /** "Save log" sends the game check before the log; as text (Android before 10) both are limited. */
+    @Test public void theCheckIsSentBeforeTheLog() {
+        assertEquals("the log", GameLog.outgoing("", "the log", false));
+        assertEquals("check\n==== LOG ====\nthe log", GameLog.outgoing("check", "the log", true));
+        String check = "first" + "c".repeat(50_000), log = "l".repeat(80_000) + "last";
+        String whole = GameLog.outgoing(check, log, false);
+        assertTrue(whole.startsWith(check) && whole.endsWith(log));
+        String sent = GameLog.outgoing(check, log, true);
+        assertEquals(GameLog.MAX_TEXT, sent.length());
+        assertTrue(sent.startsWith(check.substring(0, GameLog.MAX_CHECK_TEXT) + "\n==== LOG ====\n"));
+        assertTrue(sent.endsWith("last"));
+        assertEquals(GameLog.MAX_TEXT, GameLog.outgoing("", log, true).length());
+    }
+
     /** A log that cannot be written must not disturb the game. */
     @Test public void aLogThatCannotBeWrittenIsIgnored() throws Exception {
         GameLog log = new GameLog(folder.getRoot()); // a folder

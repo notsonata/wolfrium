@@ -23,8 +23,11 @@ public final class AppLanguage {
         c.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putString(KEY, language).commit();
     }
 
+    /** Set on a thread whose texts are written in English whatever the language (GameCheck's report). */
+    static final ThreadLocal<Boolean> ENGLISH = new ThreadLocal<>();
+
     /** Whether the current language (set by {@link #wrap}) is Spanish. */
-    public static boolean es() { return "es".equals(Locale.getDefault().getLanguage()); }
+    public static boolean es() { return "es".equals(Locale.getDefault().getLanguage()) && ENGLISH.get() == null; }
 
     /** The Spanish or English text for the current language. */
     public static String tr(String es, String en) { return es() ? es : en; }

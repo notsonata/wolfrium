@@ -835,7 +835,7 @@ public final class LibraryActivity extends Activity {
                 org.wolfnative.sample.WebSheet.item("reimport", "refresh", es ? "Reimportar" : "Import again", null),
                 org.wolfnative.sample.WebSheet.item("cover", "photo", es ? "Cambiar foto" : "Change picture", null)));
         File log = org.wolfnative.sample.GameLog.of(dir);
-        if (log.isFile()) try {
+        if (log.isFile() || org.wolfnative.sample.GameLog.checkOf(dir).isFile()) try {
             org.json.JSONArray sections = menu.getJSONArray("sections");
             sections.getJSONObject(sections.length() - 1).getJSONArray("items").put(org.wolfnative.sample.WebSheet.item("log", "code", getString(R.string.log_save), getString(R.string.log_save_detail)));
         } catch (org.json.JSONException ignored) { } // the page without it

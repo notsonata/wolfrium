@@ -73,6 +73,8 @@ final class Memory {
         }
     }
     Live live;
+    /** Longest string a write keeps (GameCheck: commands run over and over must not fill the memory). */
+    int stringLimit = Integer.MAX_VALUE;
 
     static boolean compare(int a, int b, int op) {
         switch (op) {
@@ -198,6 +200,7 @@ final class Memory {
     boolean setS(int a, String s, Ctx c) {
         if (live != null && a >= 9900000 && a < 10000000 && live.setSystemString(a - 9900000, s)) return true;
         long key = stringKey(a, c);
+        if (s.length() > stringLimit) s = s.substring(0, stringLimit);
         if (key >= 0) { strings.put(key, s); return true; }
         if (a >= 1000000000) return dbSlot(a, s, true) != null;
         return set(a, toNumber(s), c);
@@ -451,6 +454,8 @@ final class Memory {
         final ArrayList<int[]> defaults = new ArrayList<>();
         final ArrayList<Integer> initialCounts = new ArrayList<>();
         final boolean dynamic;
+        /** As Memory.stringLimit. */
+        int stringLimit = Integer.MAX_VALUE;
 
         /**
          * Data ID mode 10000+N / 20000+N / 30000+N: the type has as many data entries as type N of the system / user /
@@ -678,7 +683,10 @@ final class Memory {
             boolean number = properties.get(type)[field] / 1000 == 1;
             Object[] row = rows.get(type)[data];
             if (number) row[field] = value instanceof Number ? value : parse(String.valueOf(value));
-            else row[field] = String.valueOf(value);
+            else {
+                String text = String.valueOf(value);
+                row[field] = text.length() > stringLimit ? text.substring(0, stringLimit) : text;
+            }
             return true;
         }
 

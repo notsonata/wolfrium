@@ -126,6 +126,8 @@ public final class WebSheet {
     }
 
     public boolean isShowing() { return view.getVisibility() == View.VISIBLE; }
+    /** Whether the screen shown with this answer is still the one up. */
+    boolean showing(Answer answer) { return handler == answer && isShowing(); }
 
     /** Called after a screen closes (to restore immersive mode, unblock input...). */
     public void setOnHide(Runnable r) { onHide = r; }

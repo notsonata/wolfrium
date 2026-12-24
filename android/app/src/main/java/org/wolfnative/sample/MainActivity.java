@@ -324,7 +324,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         // Detailed command traces are expensive. Opt in for just this launch.
         boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         if (debuggable && getIntent().getBooleanExtra("trace", false))
-            Interpreter.TRACE = line -> { synchronized (traceLines) { traceLines.add(frameCount + " " + line); } };
+            Interpreter.TRACE = line -> {
+                if (GameCheck.THREAD.equals(Thread.currentThread().getName())) return; // its commands are not the game's
+                synchronized (traceLines) { traceLines.add(frameCount + " " + line); }
+            };
         else Interpreter.TRACE = null;
         // The converted JSON can be tens of MB (Aika Kenran: 34 MB of common events): it is read and parsed off the
         // main thread, or Android reports Wolfrium as not responding before the game starts.
@@ -461,6 +464,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             // onResume ran while loading (game was null): start the frame loop now.
             if (!paused && !manualFrames) { android.view.Choreographer.getInstance().removeFrameCallback(tick); android.view.Choreographer.getInstance().postFrameCallback(tick); }
             if (getIntent().getBooleanExtra("validate", false)) handler.post(this::runValidation);
+            else if (!stopped) startCheck(true);
         } catch (Exception ex) { fatal(ex); }
     }
 
@@ -508,14 +512,16 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         return path.startsWith("Data/") ? new File(gameDir, path) : new File(new File(gameDir, "json"), path);
     }
     /** Packaged path for a game-relative file; Windows games reference files with inconsistent case. */
-    String asset(String file) {
+    String asset(String file) { return asset(file, assetPaths, ansi1252()); }
+
+    static String asset(String file, Map<String, String> assetPaths, boolean ansi1252) {
         String path = "Data/" + file.replace('\\', '/');
         String found = assetPaths.get(path.toLowerCase(Locale.ROOT));
         if (found != null) return found;
         // Code page 1252 games (game.json textCodePage): Game.exe matches archive names by their bytes, and the archive
         // names were decoded as cp932 (extraction). The same bytes read as cp932 give the extracted name.
         // Bytes first, separators after: a 0x5C trail byte of a cp932 character reads as '\' in code page 1252.
-        String archiveName = cp932Name("Data/" + file);
+        String archiveName = ansi1252 ? cp932Bytes("Data/" + file) : null;
         if (archiveName != null) { found = assetPaths.get(archiveName.replace('\\', '/').toLowerCase(Locale.ROOT)); if (found != null) return found; }
         return path;
     }
@@ -523,8 +529,9 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     boolean ansi1252() { return config != null && config.optInt("textCodePage") == 1252; }
 
     /** A 1252-decoded game string as the cp932 text with the same bytes (null when not a 1252 game or nothing changes). */
-    String cp932Name(String text) {
-        if (!ansi1252()) return null;
+    String cp932Name(String text) { return ansi1252() ? cp932Bytes(text) : null; }
+
+    private static String cp932Bytes(String text) {
         byte[] bytes = WolfConverter.encode1252(text);
         if (bytes == null) return null;
         String name = new String(bytes, WolfConverter.CP932);
@@ -677,14 +684,20 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         } catch (Exception e) { fatal(e); }
     }
 
+    /** Entry of maps.json for a map list path such as "MapData/Town.mps"; -1 when there is none. */
+    static int mapIndex(JSONArray maps, String path) throws JSONException {
+        String file = path.substring(path.lastIndexOf('/') + 1);
+        for (int i = 0; i < maps.length(); i++) if (maps.getJSONObject(i).getString("file").equalsIgnoreCase(file)) return i;
+        return -1;
+    }
+
     void loadMap(int id) throws Exception {
         JSONArray setting = rows(0).getJSONArray(id);
         String path = setting.getString(0).replace('\\', '/'), file = path.substring(path.lastIndexOf('/') + 1);
         if (Interpreter.TRACE != null) Interpreter.TRACE.accept("MAP " + id + " " + file);
         log.step("MAP " + id + " " + file + " · hero " + hero.x + "," + hero.y);
         JSONObject found = null;
-        int index = -1;
-        for (int i = 0; i < maps.length(); i++) if (maps.getJSONObject(i).getString("file").equalsIgnoreCase(file)) { index = i; break; }
+        int index = mapIndex(maps, path);
         if (index < 0) throw new IllegalStateException(T("Mapa no convertido: ", "Map not converted: ") + file);
         found = maps.getJSONObject(index).has("error") ? maps.getJSONObject(index) : mapAt(index);
         if (found.has("error")) throw new IllegalStateException(T("El archivo de mapa " + file + " del juego está dañado: ", "The game's map file " + file + " is damaged: ") + found.getString("error"));
@@ -961,8 +974,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         // Manual "文字列操作の隠しコード" (04ev_string_specialcode): a missing "<<" or ">>" is returned as an error string.
         if (!code.startsWith("<<")) return "<<Error>> Missing \"<<\"";
         if (code.indexOf(">>") < 0) return "<<Error>> Missing \">>\"";
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?s)<<([A-Z_]+)([^>]*)>>(.*)").matcher(code);
-        if (!m.matches()) throw new Interpreter.Unsupported(122, T("Código especial no reconocido", "Special code not recognised"));
+        java.util.regex.Matcher m = specialParts(code);
         String name = m.group(1), params = m.group(2), text = m.group(3);
         switch (name) {
             case "GET_FILE_EXIST": return gameFileExists(text, false) ? "1" : "0";
@@ -1061,8 +1073,29 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 else say.run();
                 return null;
             }
-            default: throw new Interpreter.Unsupported(122, T("Código especial ", "Special code ") + name);
+            default: throw unknownSpecialCode(name); // in SPECIAL_CODES without a case here
         }
+    }
+
+    static final Set<String> SPECIAL_CODES = new HashSet<>(Arrays.asList("GET_FILE_EXIST", "GET_DIRECTORY_EXIST",
+            "GET_FILENAME_FROM_PICTURE", "GET_IMAGE_SIZE", "GET_IMAGE_ARGB_X", "GET_MAPEVENT_ID_FROM_NAME", "GET_MAPEVENT_NAME_FROM_ID",
+            "GET_MAPEV_FILENAME", "GET_COMMONEVENT_NAME_FROM_ID", "GET_STRING_WIDTH_COUNT", "CUT_STRING_WIDTH_COUNT", "GET_STRING_BYTE_COUNT",
+            "CUT_STRING_", "CUT_LINE_STRING_", "GET_COMMONEVENT_ID_FROM_NAME", "MS_VOICE_PLAY"));
+
+    static Interpreter.Unsupported unknownSpecialCode(String name) {
+        return new Interpreter.Unsupported(122, T("Código especial ", "Special code ") + name);
+    }
+
+    /**
+     * Name, parameters and text of a special code; null when "<<" or ">>" is missing (the game gets an error text).
+     * Throws for one Wolfrium does not run (also used by GameCheck).
+     */
+    static java.util.regex.Matcher specialParts(String code) throws Interpreter.Unsupported {
+        if (!code.startsWith("<<") || code.indexOf(">>") < 0) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?s)<<([A-Z_]+)([^>]*)>>(.*)").matcher(code);
+        if (!m.matches()) throw new Interpreter.Unsupported(122, T("Código especial no reconocido", "Special code not recognised"));
+        if (!SPECIAL_CODES.contains(m.group(1))) throw unknownSpecialCode(m.group(1));
+        return m;
     }
 
     static String wildcard(String glob) {
@@ -1118,10 +1151,17 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public int commonEventId(String name) {
         Integer exact = commonByName.get(name);
         if (exact != null) return exact;
-        int found = -1;
-        for (Map.Entry<String, Integer> e : commonByName.entrySet())
-            if (!name.isEmpty() && e.getKey().endsWith(name)) { if (found >= 0) return -1; found = e.getValue(); }
+        int found = commonId(commonByName, name);
         if (found >= 0) { approximate(300, T("Llamada por nombre por sufijo: ", "Call by name matched by its ending: ") + name); commonByName.put(name, found); }
+        return found;
+    }
+    /** The exact name, otherwise the only event whose name ends with it; -1 when none (also used by GameCheck). */
+    static int commonId(Map<String, Integer> byName, String name) {
+        Integer exact = byName.get(name);
+        if (exact != null) return exact;
+        int found = -1;
+        for (Map.Entry<String, Integer> e : byName.entrySet())
+            if (!name.isEmpty() && e.getKey().endsWith(name)) { if (found >= 0) return -1; found = e.getValue(); }
         return found;
     }
     @Override public JSONArray mapEventPage(int eventId, int page) {
@@ -1532,13 +1572,19 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     /** 140: a volume or frequency of 0 (or below 1) plays at 100 (2.22 FUN_0045abb0 / FUN_0047a5d0). */
     static int percentOr100(int value) { return value < 1 ? 100 : value; }
 
+    /** The 140 options Wolfrium runs (also used by GameCheck). */
+    static void requireSound(int flags) throws Interpreter.Unsupported {
+        int process = CommandOptions.soundProcess(flags);
+        if (CommandOptions.soundKind(flags) > 2 || (CommandOptions.soundEntry(flags) != 0xffff && CommandOptions.soundSource(flags) > 2) || process > 3)
+            throw new Interpreter.Unsupported(140, T("Opciones de sonido 0x", "Sound options 0x") + Integer.toHexString(flags));
+    }
+
     @Override public void sound(JSONObject c, Memory.Ctx ctx) throws Exception {
         JSONArray a = c.getJSONArray("args"), strings = c.getJSONArray("strings");
         int flags = a.getInt(0), kind = CommandOptions.soundKind(flags);
         int source = CommandOptions.soundSource(flags), entry = CommandOptions.soundEntry(flags);
         int process = CommandOptions.soundProcess(flags);
-        if (kind > 2 || (entry != 0xffff && source > 2) || (process < 0 || process > 3))
-            throw new Interpreter.Unsupported(140, T("Opciones de sonido 0x", "Sound options 0x") + Integer.toHexString(flags));
+        requireSound(flags);
         if (process == 3) { approximate(140, T("Liberacion de todos los sonidos no usados pendiente", "Releasing all unused sounds is not implemented yet")); return; }
         if (entry == 0xffff) { stopSoundWithTime(kind, Math.max(0, memory.get(a.optInt(1), ctx))); return; }
         String file;
@@ -1742,6 +1788,15 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         } catch (Exception ignored) {}
     }
 
+    /** A 201 route Wolfrium can walk (also used by GameCheck). */
+    static void requireRoute(JSONArray route) throws Interpreter.Unsupported, JSONException {
+        if (route == null) throw new Interpreter.Unsupported(201, T("Ruta sin datos", "Route without data"));
+        for (int i = 0; i < route.length(); i++) {
+            int op = route.getJSONObject(i).getInt("code");
+            if (!ROUTE_CODES.contains(op)) throw new Interpreter.Unsupported(201, T("Movimiento de ruta ", "Route movement ") + op);
+        }
+    }
+
     @Override public void route(JSONObject c, Memory.Ctx ctx) throws Exception {
         if (dryRun) {
             JSONArray r = c.optJSONArray("route");
@@ -1756,11 +1811,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 : target <= -3 && target >= -7 ? party[-3 - target] : actors.get(target);
         if (a == null) return;
         JSONArray route = c.optJSONArray("route");
-        if (route == null) throw new Interpreter.Unsupported(201, T("Ruta sin datos", "Route without data"));
-        for (int i = 0; i < route.length(); i++) {
-            int op = route.getJSONObject(i).getInt("code");
-            if (!ROUTE_CODES.contains(op)) throw new Interpreter.Unsupported(201, T("Movimiento de ruta ", "Route movement ") + op);
-        }
+        requireRoute(route);
         JSONArray header = c.optJSONArray("routeHeader");
         a.forced = route; a.forcedCtx = ctx; a.forcedIndex = 0; a.forcedFlags = header != null && header.length() > 5 ? header.getInt(5) : 0; a.nextRoute = 0;
         forcedStep(a, frameCount);
@@ -1830,15 +1881,25 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
      * 2 pad, 3 mouse; bit 4 specific key). Basic options: bits 0-3 direction set, 0x10 Confirm, 0x20 Cancel, 0x40 Sub-Key.
      * Results (manual): directions 1-9 as the numpad, Confirm 10, Cancel 11, Sub-Key 12, keyboard 100~, pad 300~.
      */
+    private static boolean mouseButtons(int flags) {
+        return ((flags >> 8) & 15) == 3 && (flags & 15) == 0 && (flags & 0xf000) == 0 && (flags >>> 16) <= 4;
+    }
+
+    /** The 123 variants Wolfrium reads (also used by GameCheck). */
+    static void requireKey(int flags) throws Interpreter.Unsupported {
+        if (mouseButtons(flags)) return;
+        if ((flags & ~0x1FFF) != 0) throw new Interpreter.Unsupported(123, T("Variante de Input Key 0x", "Input Key variant 0x") + Integer.toHexString(flags));
+        if (((flags >> 8) & 15) > 2 && (flags & 15) > 3) throw new Interpreter.Unsupported(123, T("Variante de ratón ", "Mouse variant ") + (flags & 15));
+    }
+
     @Override public long frame() { return frameCount; }
     @Override public int key(int flags, int keyCode) throws Interpreter.Unsupported {
         int opt = flags & 0xFF, type = (flags >> 8) & 15;
         boolean wait = (opt & 0x80) != 0, specific = (flags & 0x1000) != 0;
         Memory.Ctx ctx = eventCtx(-1);
         int first = memory.get(9000015, ctx), next = memory.get(9000016, ctx);
-        if (type == 3 && (opt & 15) == 0 && (flags & 0xf000) == 0 && (flags >>> 16) <= 4)
-            return input.readMouse(flags);
-        if ((flags & ~0x1FFF) != 0) throw new Interpreter.Unsupported(123, T("Variante de Input Key 0x", "Input Key variant 0x") + Integer.toHexString(flags));
+        requireKey(flags);
+        if (mouseButtons(flags)) return input.readMouse(flags);
         switch (type) {
             case 0: {
                 if ((opt & 0x10) != 0 && fired(Input.OK, wait, memory.get(9000059, ctx) == 1, first, next)) return 10;
@@ -1887,8 +1948,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                     case 0: return input.readMouse(opt);
                     case 1: return input.mouseX;
                     case 2: return input.mouseY;
-                    case 3: return 0;
-                    default: throw new Interpreter.Unsupported(123, T("Variante de ratón ", "Mouse variant ") + (opt & 15));
+                    default: return 0; // 3; requireKey stops the others
                 }
             }
         }
@@ -1907,7 +1967,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (!input.automatic(flags, keyCode)) approximate(125, T("Entrada automática de ratón", "Automatic mouse input"));
     }
 
-    @Override public void inputToggle(int flags, int keyCode) throws Interpreter.Unsupported {
+    @Override public void inputToggle(int flags, int keyCode) throws Interpreter.Unsupported { toggleInput(input, flags, keyCode); }
+
+    /** 126 (also used by GameCheck, on its own input state). */
+    static void toggleInput(Input input, int flags, int keyCode) throws Interpreter.Unsupported {
         if (!input.toggle(flags, keyCode)) throw new Interpreter.Unsupported(126, T("Variante de activar/desactivar entrada 0x", "Input enable/disable variant 0x") + Integer.toHexString(flags));
     }
 
@@ -3340,6 +3403,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             WebSheet.named("tools", WebSheet.section(T("Herramientas", "Tools"),
                 WebSheet.item("map", "map", T("Explorar mapa", "Explore map"), null),
                 counted(WebSheet.item("issues", "shield", T("Estado de compatibilidad", "Compatibility status"), null), issues.size()),
+                WebSheet.item("check", "search", T("Comprobar juego", "Check game"), checkState()),
                 WebSheet.item("log", "code", logLabel(), T("Para informar de un problema de este juego", "To report a problem with this game")))));
         WebSheet.openTab(menu, tab);
         WebSheet.image(menu, WebSheet.gameImage(this, gameDir));
@@ -3370,6 +3434,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 case "screenshot": handler.postDelayed(this::screenshot, 250); break;
                 case "map": chooseMap(); break;
                 case "issues": showIssues(); break;
+                case "check": showCheck(); break;
                 case "log": saveLog(); break;
             }
             immersive();
@@ -3452,6 +3517,123 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                     hero.x = x * 2; hero.y = y * 2; hero.oldX = hero.x; hero.oldY = hero.y; hero.movedAt = 0; hero.resetMotion(); gatherParty();
                     return;
                 }
+    }
+
+    // ---------------------------------------------------------------- Check game
+
+    /** The check of this session, while it runs and after. */
+    private GameCheck check;
+
+    /** What GameCheck reads, copied here on the main thread. */
+    private GameCheck.Game checkedGame() throws Exception {
+        GameCheck.Game g = new GameCheck.Game();
+        g.dir = gameDir;
+        g.config = new JSONObject(config.toString());
+        g.sys115 = compatibility.sys115;
+        g.oldEngine = oldEngine();
+        g.userDb = userDb; g.changeableDb = changeableDb; g.systemDb = systemDb;
+        g.commonEvents = commonEvents; g.maps = maps; // never written after loading
+        g.assets = new HashMap<>(assetPaths);
+        g.overlay = overlay;
+        g.version = engineVersion();
+        StringBuilder names = new StringBuilder();
+        for (PluginStore.Installed p : plugins)
+            if (p.enabled) names.append(names.length() == 0 ? "" : ", ").append(p.manifest.name).append(' ').append(p.manifest.version);
+        g.plugins = names.toString();
+        return g;
+    }
+
+    private String checkKey() throws Exception {
+        List<File> enabled = new ArrayList<>();
+        for (PluginStore.Installed p : plugins) if (p.enabled) enabled.add(p.folder);
+        return GameCheck.key(getPackageManager().getPackageInfo(getPackageName(), 0).versionCode, gameDir, enabled);
+    }
+
+    /** automatic: after the game opened, when there is no report for this app, data and plugins. */
+    private void startCheck(boolean automatic) {
+        if (gameDir == null || check != null && check.running()) return;
+        try {
+            String key = checkKey();
+            if (automatic && !GameCheck.wanted(GameCheck.Status.of(gameDir), key)) return;
+            GameCheck run = new GameCheck(checkedGame(), key);
+            check = run;
+            // A few seconds first, so that it does not slow the opening of the game.
+            run.start(automatic ? 5000 : 0, () -> { if (automatic) runOnUiThread(this::checkEnded); });
+        } catch (Exception e) { // never an error of the game
+            Log.w(TAG, "Game check", e);
+            if (!automatic) android.widget.Toast.makeText(this, T("No se pudo comprobar el juego", "The game could not be checked"), android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void checkEnded() {
+        GameCheck.Status s = GameCheck.Status.of(gameDir);
+        if (destroyed || s == null || !s.done()) return;
+        int n = s.problems();
+        android.widget.Toast.makeText(this, n == 0 ? T("Juego comprobado: sin problemas", "Game checked: no problems found")
+                : T("Juego comprobado, problemas: ", "Game checked, problems: ") + n + T(". Ver en Herramientas › Comprobar juego", ". See Tools › Check game"),
+                android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    /** The line under "Check game" in the menu. */
+    private String checkState() {
+        if (check != null && check.running()) return T("Comprobando… ", "Checking… ") + check.percent() + " %";
+        GameCheck.Status s = gameDir == null ? null : GameCheck.Status.of(gameDir);
+        if (check != null && check.failed()) return T("No se pudo comprobar", "Could not be checked");
+        if (s == null || "unfinished".equals(s.state)) return T("Sin comprobar", "Not checked");
+        if (!s.done()) return T("No se pudo comprobar", "Could not be checked");
+        int n = s.problems();
+        return n == 0 ? T("Sin problemas", "No problems found") : n == 1 ? T("1 problema", "1 problem") : n + T(" problemas", " problems");
+    }
+
+    void showCheck() {
+        if (gameDir == null) { sheet.toast(T("Este juego no se puede comprobar", "This game cannot be checked")); return; }
+        if (check != null && check.running()) {
+            WebSheet.Answer closed = a -> immersive();
+            sheet.show(dismissible(WebSheet.notice("info", T("Comprobando el juego", "Checking the game"),
+                    check.percent() + " %. " + T("Puedes cerrar y seguir jugando.", "You can close this and keep playing."),
+                    null, T("ok|Cerrar|primary", "ok|Close|primary"))), closed);
+            showResultWhenDone(closed);
+            return;
+        }
+        GameCheck.Status s = GameCheck.Status.of(gameDir);
+        boolean failed = check != null && check.failed() || s != null && !s.done() && !"unfinished".equals(s.state);
+        if (!failed && (s == null || "unfinished".equals(s.state))) { startCheck(false); if (check != null && (check.running() || check.failed())) showCheck(); return; }
+        String report = null;
+        if (s != null && failed == "failed".equals(s.state)) try { // not an older report, nor one without its end
+            report = new String(java.nio.file.Files.readAllBytes(GameLog.checkOf(gameDir).toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            // The lists, without the header lines meant for Wolfrium.
+            int lists = report.indexOf("\n== ");
+            report = report.substring(lists >= 0 ? lists + 1 : report.indexOf("\n\n") + 2);
+            if (report.length() > 12000) report = report.substring(0, 12000) + "…";
+        } catch (Exception e) { Log.w(TAG, "Game check", e); }
+        String message = failed ? T("No se pudo comprobar el juego. La partida no se ve afectada.", "The game could not be checked. Your game is not affected.")
+                : s.problems() == 0 ? T("No se ha encontrado ningún problema.", "No problems were found.")
+                : T("Cosas que Wolfrium no puede ejecutar: ", "Things Wolfrium cannot run: ") + s.cannotRun
+                        + T("\nErrores del propio juego: ", "\nMistakes in the game itself: ") + s.mistakes
+                        + T("\n\nEl registro que se guarda los incluye.", "\n\nThe saved log includes them.");
+        JSONObject spec = dismissible(WebSheet.notice(failed || s.problems() > 0 ? "warning" : "success", T("Comprobar juego", "Check game"), message,
+                !failed && s.problems() == 0 ? null : report,
+                "log|" + logLabel() + "|ghost", T("again|Comprobar de nuevo|ghost", "again|Check again|ghost"), T("ok|Cerrar|primary", "ok|Close|primary")));
+        try { spec.put("traceLabel", T("Lista", "List")); } catch (Exception ignored) {}
+        sheet.show(spec, a -> {
+            String id = a.optString("id");
+            if ("log".equals(id)) { showCheck(); saveLog(); return; }
+            if ("again".equals(id)) { startCheck(false); showCheck(); return; }
+            immersive();
+        });
+    }
+
+    /** The progress notice gives way to the result, unless it was closed or another screen took its place. */
+    private void showResultWhenDone(WebSheet.Answer progress) {
+        handler.postDelayed(() -> {
+            if (destroyed || !sheet.showing(progress)) return;
+            if (check.running()) showResultWhenDone(progress); else showCheck();
+        }, 500);
+    }
+
+    private static JSONObject dismissible(JSONObject notice) {
+        try { notice.put("dismissible", true); } catch (Exception ignored) {}
+        return notice;
     }
 
     void showIssues() {
@@ -3539,7 +3721,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             choreographer.postFrameCallback(tick);
         }
     }
-    @Override protected void onDestroy() { destroyed = true; GameLog.unwatch(log); if (watch != null) watch.stop(); handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { destroyed = true; if (check != null) check.stop(); GameLog.unwatch(log); if (watch != null) watch.stop(); handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
 
     // ---------------------------------------------------------------- rendering
 

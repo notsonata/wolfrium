@@ -208,6 +208,8 @@ final class Interpreter {
     final boolean background;
     final ArrayDeque<Frame> stack = new ArrayDeque<>();
     int waitFrames;
+    /** 222 writes are dropped instead of written to the save file (GameCheck). */
+    boolean discardSaves;
     /** The frame in which this event's last "wait for input" got its input. */
     private long inputFrame = -1;
     boolean blocked, waitRoutes;
@@ -901,6 +903,9 @@ final class Interpreter {
         boolean typeName = (flags & 0x10000) != 0 || m.isString(typeArg, c);
         boolean dataName = (flags & 0x20000) != 0 || m.isString(dataArg, c);
         boolean fieldName = (flags & 0x40000) != 0 || m.isString(fieldArg, c);
+        // A location taken from variables: an operator it does not suit depends on their values, not on the command.
+        boolean moving = (flags & 0x10000) == 0 && typeArg >= 1000000 || (flags & 0x20000) == 0 && dataArg >= 1000000
+                || (flags & 0x40000) == 0 && fieldArg >= 1000000;
         String typeKey = (flags & 0x10000) != 0 ? s.optString(1) : typeName ? m.getS(typeArg, c) : null;
         int type = typeName ? d.typeIndex(typeKey) : m.get(typeArg, c);
         // Variable DB rows grow on valid reads/writes, as measured in WOLF 2.23.
@@ -939,7 +944,7 @@ final class Interpreter {
             else v = data == -1 ? (Object) d.dataCount(type) : field == -1 ? (Object) d.fieldCount(type) : d.get(type, data, field);
             if (v == null) { host.approximate(250, T("Lectura fuera de rango: ", "Read out of range: ") + dbLocation(which, d, type, data, field)); outOfRangeRead(target, op, c); return; }
             if (v instanceof String) {
-                if (op > 1) throw new Unsupported(250, T("Operación numérica sobre cadena: ", "Numeric operation on a string: ") + dbLocation(which, d, type, data, field));
+                if (op > 1) throw stringOperator(moving, dbLocation(which, d, type, data, field));
                 m.setS(target, op == 1 ? m.getS(target, c) + v : (String) v, c);
             } else m.set(target, applyOp(op, m.get(target, c), ((Number) v).intValue()), c);
             return;
@@ -960,10 +965,15 @@ final class Interpreter {
                 if (source == 2) value = m.expand(s.optString(0, ""), c);
                 else if (field == -2) value = "";
                 else { int raw = valueAddress; value = m.isString(raw, c) ? m.getS(raw, c) : String.valueOf(m.get(raw, c)); }
-                if (op > 1) throw new Unsupported(250, T("Operación numérica sobre cadena: ", "Numeric operation on a string: ") + dbLocation(which, d, type, data, field));
+                if (op > 1) throw stringOperator(moving, dbLocation(which, d, type, data, field));
                 d.set(type, data, j, op == 1 ? cur + value : value);
             }
         }
+    }
+
+    private static Unsupported stringOperator(boolean byValues, String location) {
+        String why = T("Operación numérica sobre cadena: ", "Numeric operation on a string: ") + location;
+        return byValues ? new StateError(250, why) : new Unsupported(250, why);
     }
 
     /** 250 whose type/data/field address leaves its own slot: that address is read or written as any variable (see database). */
@@ -1230,7 +1240,7 @@ final class Interpreter {
     private void flushPartialSave() throws java.io.IOException {
         if (partialFile == null) return;
         try {
-            if (!partialDirty) return;
+            if (!partialDirty || discardSaves) return;
             java.nio.file.Path target = partialFile.toPath();
             java.nio.file.Files.createDirectories(target.getParent());
             java.nio.file.Path tmp = java.nio.file.Files.createTempFile(target.getParent(), "wolf-", ".tmp");
@@ -1554,7 +1564,10 @@ final class Interpreter {
         if (id >= 1000000) id = m.get(id, f.ctx);
         // 600100+k: common event relative to the running one (this + k), used by the base system ("Start Menu" = 126+1).
         if (id >= 600000 && id < 700000) {
-            if (f.ctx.ceId < 0) throw new Unsupported(code, T("Llamada relativa fuera de un evento común: ", "Relative call outside a common event: ") + id);
+            if (f.ctx.ceId < 0) {
+                String why = T("Llamada relativa fuera de un evento común: ", "Relative call outside a common event: ") + id;
+                throw a.getInt(0) >= 1000000 ? new StateError(code, why) : new Unsupported(code, why);
+            }
             // Relative to the running common event and clamped to 0..count-1 (Game.exe 2.22 FUN_0045d6b0).
             int target = Math.max(0, f.ctx.ceId + (id - 600100)), count = host.commonEventCount();
             id = 500000 + (count > 0 ? Math.min(target, count - 1) : target);

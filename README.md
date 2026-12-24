@@ -64,6 +64,11 @@ Winlator (and similar apps) run the Windows `Game.exe` inside an emulated Window
 - Configurable touch gamepad and keyboard support.
 - Full-screen scaling, composed at the game's original resolution.
 - English and Spanish interface.
+- **Check game**: finds what would stop a playthrough before the story gets there.
+
+## Check game
+
+The first time a game is opened, Wolfrium reads every event command in the background and writes `check.txt`: what Wolfrium cannot run yet, and mistakes in the game itself (missing files, labels or common events). It does not touch the game being played. It runs again after an update of the app, the game's data or its plugins, or from **Tools › Check game**. **Save log** includes the report.
 
 ## Plugins
 
