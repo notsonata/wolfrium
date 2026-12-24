@@ -42,6 +42,22 @@ public class GameLogTest {
         assertTrue(a.haltedCommon.contains(12)); // the game goes on without it, as before
     }
 
+    /** An event that never waits uses all the commands of a frame: said once, with the place. */
+    @Test public void aLongLoopIsExplainedOnce() throws Exception {
+        MainActivity a = SaveTest.engine();
+        File file = new File(folder.getRoot(), "log.txt");
+        a.log = new GameLog(file);
+        JSONArray commands = new JSONArray().put(command(170, "[]")).put(command(103, "[]", "inside").put("depth", 1)).put(command(498, "[]"));
+        Interpreter in = new Interpreter(a, "Common 9 endless", true, commands, new Memory.Ctx(4, -1, 9));
+        a.runInterpreter(in);
+        assertEquals(5, in.waitFrames);
+        in.waitFrames = 0;
+        a.runInterpreter(in);
+        String log = text(file);
+        assertEquals(log, 2, log.split("Long loop", -1).length);
+        assertTrue(log, log.contains("Common 9 endless"));
+    }
+
     @Test public void theCallersAreListed() throws Exception {
         MainActivity a = SaveTest.engine();
         Interpreter in = new Interpreter(a, "outer", false, new JSONArray().put(command(210, "[500012]")), a.eventCtx(-1));

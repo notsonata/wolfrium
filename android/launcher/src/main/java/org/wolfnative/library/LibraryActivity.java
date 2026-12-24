@@ -848,7 +848,10 @@ public final class LibraryActivity extends Activity {
             else if ("reimport".equals(id)) reconvert(dir, false);
             else if ("plugins".equals(id)) showPlugins(dir);
             else if ("saves".equals(id)) pickSaves(dir);
-            else if ("log".equals(id)) saveLog(log, dir.getName());
+            else if ("log".equals(id)) {
+                org.wolfnative.sample.GameLog.closings(this, log);
+                saveLog(log, dir.getName());
+            }
             else if ("cover".equals(id)) {
                 coverFor = dir;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");

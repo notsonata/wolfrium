@@ -28,7 +28,7 @@ import java.util.Map;
 
 /**
  * What a player can send when a game goes wrong: log.txt in the game's folder. The latest steps are kept in memory and
- * reach the file only with an error or when the game is left, so play is never slowed down. Nothing is sent by itself.
+ * FreezeWatch writes them every few seconds, so play is never slowed down. Nothing is sent by itself.
  */
 public final class GameLog {
     static final int MAX_FILE = 512 << 10, KEEP_FILE = 256 << 10, STEPS = 300, MAX_LINE = 2000, MAX_WARNINGS = 100;
@@ -37,6 +37,7 @@ public final class GameLog {
     private final List<String> about = new ArrayList<>();
     private final ArrayDeque<String> steps = new ArrayDeque<>();
     private String last;
+    private boolean introduced;
     private int repeats;
 
     GameLog(File file) { this.file = file; }
@@ -47,7 +48,7 @@ public final class GameLog {
     public static File ofImports(Context c) { return new File(c.getFilesDir(), "import-log.txt"); }
 
     /** The phone, the app and the game: written with every part of the log, so no error is without them. */
-    synchronized void about(String text) { about.add(text); }
+    synchronized void about(String text) { about.add(text); introduced = false; }
 
     /** One step. A step repeated in a row (an event that starts on every frame) is counted, not listed again. */
     synchronized void step(String text) {
@@ -78,6 +79,15 @@ public final class GameLog {
         if (detail != null) s.append(detail).append('\n');
         if (e != null) s.append(trace(e)).append('\n');
         write(s.append("----\n").toString());
+    }
+
+    /** The steps so far, without the details: written many times in a game. */
+    synchronized void save() {
+        if (file == null || steps.isEmpty()) return;
+        StringBuilder s = new StringBuilder();
+        if (!introduced) for (String line : about) s.append(line).append('\n');
+        for (String line : steps) s.append(line).append('\n');
+        if (append(file, s.toString())) { steps.clear(); introduced = true; }
     }
 
     synchronized void flush() { endRepeats(); last = null; write(""); }
@@ -119,6 +129,49 @@ public final class GameLog {
     }
 
     void begin(Context c) { about("==== " + time("yyyy-MM-dd") + " " + device(c)); }
+
+    /**
+     * Android's own record of why the app closed the last times: a freeze (with what the app was doing), a crash of
+     * native code, too little memory. Each is written once. Takes a moment: not for the main thread while playing.
+     */
+    static void exits(Context c, File log) {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            android.content.SharedPreferences seen = c.getSharedPreferences("log", Context.MODE_PRIVATE);
+            long after = seen.getLong("exits", 0), newest = after;
+            StringBuilder s = new StringBuilder();
+            for (android.app.ApplicationExitInfo x : ((android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getHistoricalProcessExitReasons(null, 0, 10)) {
+                if (x.getTimestamp() <= after || !c.getPackageName().equals(x.getProcessName())) continue;
+                newest = Math.max(newest, x.getTimestamp());
+                int why = x.getReason();
+                s.append("CLOSED ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date(x.getTimestamp()))).append(" · ").append(reason(why)).append(" · ").append(x.getDescription())
+                    .append(" · ").append(x.getPss() >> 10).append(" MB\n");
+                if (why == android.app.ApplicationExitInfo.REASON_ANR) try (java.io.InputStream in = x.getTraceInputStream()) { if (in != null) s.append(ourThreads(in)); }
+            }
+            if (s.length() > 0 && append(log, s.append("----\n").toString())) seen.edit().putLong("exits", newest).apply();
+        } catch (IOException | RuntimeException e) { Log.w("WolfNative", "Log", e); }
+    }
+
+    /** For the library, before a game's log is sent: the app may have closed since the game was last opened. */
+    public static void closings(Context c, File log) { exits(c, log); }
+
+    private static String reason(int why) {
+        String[] names = {"unknown", "closed by itself", "signal", "low memory", "crash", "native crash", "FROZEN (ANR)", "failed to start", "permission change", "too many resources", "closed by the player", "stopped by the player", "dependency died", "other"};
+        return why >= 0 && why < names.length ? names[why] : "reason " + why;
+    }
+
+    /** From Android's report of a freeze, the main thread and Wolfrium's: the whole is hundreds of KB. */
+    static String ourThreads(java.io.InputStream in) throws IOException {
+        StringBuilder s = new StringBuilder();
+        java.io.BufferedReader lines = new java.io.BufferedReader(new java.io.InputStreamReader(in, StandardCharsets.UTF_8));
+        boolean ours = false;
+        for (String line; (line = lines.readLine()) != null && s.length() < 40000; ) {
+            if (line.startsWith("\"")) ours = line.startsWith("\"main\"") || line.regionMatches(true, 0, "\"wolfrium", 0, 9);
+            else if (line.isEmpty()) ours = false;
+            if (ours || line.startsWith("Subject:")) s.append("  ").append(line, 0, Math.min(400, line.length())).append('\n');
+        }
+        return s.toString();
+    }
 
     /** A log must never be the reason a game stops, so failures end here. */
     private static boolean append(File file, String text) {

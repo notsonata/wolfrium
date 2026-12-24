@@ -229,8 +229,19 @@ final class Interpreter {
         return s.toString();
     }
 
+    /** For the log, in one line: where it is and what it waits for. */
+    String status() {
+        Frame f = stack.peek();
+        if (f == null) return name + " (ended)";
+        JSONObject c = f.cmds.optJSONObject(Math.max(0, f.pc - 1));
+        return name + (f.origin.equals(name) ? "" : " > " + f.origin) + " · line " + Math.max(0, f.pc - 1) + " of " + f.cmds.length() + (c == null ? "" : ", command " + c.optInt("code") + " " + c.optJSONArray("args"))
+            + (waitFrames > 0 ? ", waits " + waitFrames + " frames" : "") + (blocked ? ", waits for the player" : "") + (waitRoutes ? ", waits for movement" : "");
+    }
+
     /** For the log: the command that failed among its neighbours, the variables it names, and who called it. */
-    String report() {
+    String report() { return report(true); }
+    /** values: false from another thread, where reading variables could disturb the game. */
+    String report(boolean values) {
         StringBuilder s = new StringBuilder();
         boolean top = true;
         for (Frame f : stack) {
@@ -241,7 +252,7 @@ final class Interpreter {
                 String line = c == null ? "?" : c.optInt("code") + " " + c.optJSONArray("args") + " " + c.optJSONArray("strings");
                 s.append(i == at ? " > " : "   ").append(i).append(": ").append(line.length() > 600 ? line.substring(0, 600) + "…" : line).append('\n');
             }
-            if (top) values(s, f, at);
+            if (top && values) values(s, f, at);
             top = false;
         }
         return s.toString();

@@ -214,12 +214,15 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         animationClock = now;
         int frames = clock.advance(frameTimeNanos, fastForward ? 4 : speed);
         long beforeLogic = System.nanoTime();
+        frameAt = now;
         for (int i = 0; i < frames && !stopped; i++) {
             if (i + 1 < frames) pics.skipTextPass(frameCount + 1);
             logicFrame();
             commands += frameCommands;
         }
-        logicNs += System.nanoTime() - beforeLogic;
+        long logic = System.nanoTime() - beforeLogic;
+        logicNs += logic;
+        if (logic > 700_000_000L) log.step("SLOW " + logic / 1000000 + " ms for " + frames + " frames of events, " + frameCommands + " commands in the last" + (main == null ? "" : " · main: " + main.status()));
         // Debug builds always keep the 1 s state snapshot (cheap) so problems seen in play can be inspected over ADB.
         if (((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 || getIntent().getBooleanExtra("trace", false)) && now - traceAt >= 1000) writeTrace(now);
         // At 90/120 Hz some display callbacks have no new 60 Hz game state.
@@ -229,6 +232,45 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     }};
 
     GameLog log = new GameLog(null);
+    private FreezeWatch watch;
+    /** The event running at this moment, for the log of a freeze. */
+    private volatile Interpreter running;
+    private volatile long frameAt;
+    /** Events already reported for using up the commands of a frame, and drawing errors already reported. */
+    private final java.util.HashSet<String> reported = new java.util.HashSet<>();
+
+    /** From the watching thread: what the frozen main thread is doing. */
+    private String frozenAt() {
+        Interpreter in = running;
+        String event;
+        try { event = in == null ? "No event running\n" : in.report(false); } catch (RuntimeException e) { event = "Event " + in.name + " ? " + e + "\n"; } // it moved meanwhile
+        return FreezeWatch.stack(android.os.Looper.getMainLooper().getThread()) + event + memoryUse();
+    }
+
+    private static String memoryUse() {
+        Runtime r = Runtime.getRuntime();
+        return "Memory: " + ((r.totalMemory() - r.freeMemory()) >> 20) + " of " + (r.maxMemory() >> 20) + " MB, native " + (android.os.Debug.getNativeHeapAllocatedSize() >> 20) + " MB";
+    }
+
+    /** How the game stands: a scene that waits for ever looks like a freeze to the player. */
+    private void logState() {
+        try {
+            StringBuilder s = new StringBuilder("STATE frame ").append(frameCount).append(", last one ").append(frameAt == 0 ? -1 : SystemClock.uptimeMillis() - frameAt).append(" ms ago, map ").append(mapId)
+                .append(stopped ? ", stopped" : "").append(uiBlocked ? ", waiting for a notice" : "").append(sheet != null && sheet.isShowing() ? ", sheet open" : "").append(message != null ? ", message open" : "").append(choiceItems != null ? ", choices open" : "")
+                .append(transition.holds(frameCount) ? ", transition" : "").append(" · ").append(memoryUse());
+            if (main != null) s.append("\n  main: ").append(main.status());
+            for (Map<Integer, Interpreter> list : java.util.Arrays.asList(parallelCommon, parallelMap)) {
+                int n = 0;
+                for (Interpreter in : list.values()) if (!in.finished() && ++n <= 15) s.append("\n  parallel: ").append(in.status());
+            }
+            log.step(s.toString());
+        } catch (RuntimeException e) { log.step("STATE ? " + e); }
+    }
+
+    private void drawingError(String what, Exception e) {
+        Log.e(TAG, what, e);
+        if (reported.size() < 50 && reported.add(what + e)) log.error(what, null, e);
+    }
 
     final ArrayList<String> traceLines = new ArrayList<>();
 
@@ -292,6 +334,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         setContentView(loading);
         new Thread(() -> {
             try {
+                GameLog.exits(this, logFile());
                 loadData();
                 runOnUiThread(() -> { try { if (!isFinishing() && !isDestroyed()) startGame(); } finally { loaded.countDown(); } });
             } catch (Throwable ex) {
@@ -586,6 +629,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     private File logFile() { return gameDir == null ? new File(getFilesDir(), "log.txt") : GameLog.of(gameDir); }
     /** The compatibility warnings go along: they may explain what the player saw. */
     private void saveLog() {
+        logState();
         log.finish(issues);
         android.widget.Toast.makeText(this, GameLog.share(this, logFile(), gameDir == null ? getPackageName() : gameDir.getName()), android.widget.Toast.LENGTH_LONG).show();
     }
@@ -846,16 +890,21 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (left <= 0) return;
         // While a transition set with "Wait" runs, no event runs (2.22 FUN_0044ef40: running && wait flag -> return).
         if (transition.holds(frameCount)) return;
+        running = in;
         try {
             int ran = in.run(left);
             frameCommands += ran;
             // The event that runs the shared counter past the limit waits 5 frames and the counter restarts at 0
             // (2.22 FUN_0044ef40: "if (500000 < counter) { counter = 0; ...; wait = 5; }"). Measured: 100000 loop
             // iterations take 5 frames, 200000 take 10.
-            if (ran >= left && !in.finished()) { in.waitFrames = 5; frameCommands = 0; }
+            if (ran >= left && !in.finished()) {
+                if (reported.size() < 50 && reported.add(in.name)) log.error("Long loop: " + ran + " commands in one frame", in.report(), null);
+                in.waitFrames = 5; frameCommands = 0;
+            }
         }
         catch (Interpreter.Unsupported u) { failed(in, u.code, u.getMessage(), u); }
         catch (Exception e) { Log.e(TAG, "Interpreter", e); failed(in, -1, e.toString(), e); }
+        finally { running = null; }
     }
 
     void failed(Interpreter in, int code, String reason, Exception e) {
@@ -3040,7 +3089,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 }
                 else if (mode == 3) routeOp(a, codeOnly(17), now, true);
             }
-        } catch (Exception ex) { Log.e(TAG, "Actor update", ex); }
+        } catch (Exception ex) { drawingError("Actor update", ex); }
     }
 
     static JSONObject codeOnly(int code) { try { return new JSONObject().put("code", code).put("args", new JSONArray()); } catch (JSONException e) { throw new IllegalStateException(e); } }
@@ -3427,6 +3476,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         android.view.Choreographer.getInstance().removeFrameCallback(tick);
         pauseTracks();
         audioFocus.abandon();
+        logState();
+        if (watch != null) watch.stop();
         log.flush(); // Android may end the app from here on
     }
     /** In the background the decoded images are the bulk of the memory; they are read again when drawn. */
@@ -3472,6 +3523,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             }
         }
         paused = false; clock.reset();
+        if (watch == null) watch = FreezeWatch.of(log, this::frozenAt);
+        watch.start();
         audioFocus.request();
         resumeTracks();
         if (game != null && !manualFrames) {
@@ -3480,7 +3533,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             choreographer.postFrameCallback(tick);
         }
     }
-    @Override protected void onDestroy() { destroyed = true; GameLog.unwatch(log); handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { destroyed = true; GameLog.unwatch(log); if (watch != null) watch.stop(); handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
 
     // ---------------------------------------------------------------- rendering
 
@@ -3688,6 +3741,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             pad.draw(c);
             effects.counter(c, place, getResources().getDisplayMetrics().density);
             draws++; drawNs += System.nanoTime() - beforeDraw;
+            if (System.nanoTime() - beforeDraw > 700_000_000L) log.step("SLOW " + (System.nanoTime() - beforeDraw) / 1000000 + " ms to draw the screen");
         }
 
         void drawGame(Canvas c) {
@@ -3750,7 +3804,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             }
             long beforeMap = System.nanoTime();
             if (stillScene != null) { bufferCanvas.drawBitmap(stillScene, 0, 0, null); paint.setColorFilter(null); }
-            else try { drawMap(bufferCanvas); } catch (Exception ex) { Log.e(TAG, "Draw map", ex); } finally { paint.setColorFilter(null); }
+            else try { drawMap(bufferCanvas); } catch (Exception ex) { drawingError("Draw map", ex); } finally { paint.setColorFilter(null); }
             mapNs += System.nanoTime()-beforeMap;
             if (screenTone.adds(frameCount)) {
                 Paint add = new Paint();
@@ -3801,7 +3855,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 pics.draw(c, 100000, Integer.MAX_VALUE, frameCount, ui);
                 // Flash: the whole screen blends towards the flash colour (positive pictures included).
                 TransitionPainter.flash(c, screenTone, frameCount, SW, SH);
-            } catch (Exception ex) { Log.e(TAG, "Draw", ex); } finally { c.setDrawFilter(null); c.restore(); }
+            } catch (Exception ex) { drawingError("Draw", ex); } finally { c.setDrawFilter(null); c.restore(); }
         }
 
         Bitmap buffer;
