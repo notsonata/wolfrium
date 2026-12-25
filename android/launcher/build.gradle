@@ -19,8 +19,8 @@ android {
         applicationId 'org.wolfnative.library'
         minSdk 26
         targetSdk 35
-        versionCode 16
-        versionName '0.4.0-beta.8'
+        versionCode 17
+        versionName '0.4.0-beta.9'
     }
     // The game engine is built in from the engine module's sources (one engine for per-game APKs and Wolfrium).
     sourceSets { main { java.srcDirs += '../app/src/main/java'; assets.srcDirs += '../engine-assets' } }
