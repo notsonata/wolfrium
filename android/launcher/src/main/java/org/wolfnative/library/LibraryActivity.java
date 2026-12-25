@@ -62,6 +62,11 @@ public final class LibraryActivity extends Activity {
     private static final int PICK_SAVES = 5;
     /** The game whose PC saves are being picked (PICK_SAVES); kept as pluginFor. */
     private File savesFor;
+    private static final int PICK_LINK = 6;
+    /** The game whose folder is being picked (PICK_LINK); kept as pluginFor. */
+    private File linkFor;
+    /** Whether the game is imported again once it is linked. */
+    private boolean linkThenImport;
     /** Wolfrium's HTML/CSS screens (engine-assets/ui), shared with the game. */
     private org.wolfnative.sample.WebSheet sheet;
     private boolean progressShown;
@@ -88,11 +93,13 @@ public final class LibraryActivity extends Activity {
     private void saveLog(File log, String name) { toast(org.wolfnative.sample.GameLog.share(this, log, name)); }
     private final GameImport.Listener importListener = new GameImport.Listener() {
         @Override public void progress(String text) { showProgress(text); }
-        @Override public void done(File game, String name, org.wolfnative.sample.SaveImport saves) {
+        @Override public void done(File game, String name, int saves, List<String> unread) {
             revealProgress(name, () -> {
                 showGames();
-                if (saves != null) savesResult(saves);
-                else toast(getString(R.string.import_done, name));
+                boolean linked = org.wolfnative.sample.SafSaves.of(LibraryActivity.this, game) != null;
+                if (unread != null) savesResult(saves, unread, linked ? null : getString(R.string.link_not));
+                else if (linked) toast(getString(R.string.import_done, name));
+                else notice("info", getString(R.string.import_done, name), getString(R.string.link_not));
             });
         }
         @Override public void failed(String message) {
@@ -116,6 +123,10 @@ public final class LibraryActivity extends Activity {
         @Override public void failed(String message) {
             hideProgress();
             importFailed(message);
+        }
+        @Override public void noFolder(File game) {
+            hideProgress();
+            askFolder(game, getString(R.string.link_away));
         }
     };
 
@@ -234,6 +245,7 @@ public final class LibraryActivity extends Activity {
         super.onCreate(state);
         if (state != null && state.getString("pluginFor") != null) pluginFor = new File(state.getString("pluginFor"));
         if (state != null && state.getString("savesFor") != null) savesFor = new File(state.getString("savesFor"));
+        if (state != null && state.getString("linkFor") != null) { linkFor = new File(state.getString("linkFor")); linkThenImport = state.getBoolean("linkThenImport"); }
         // Own light/dark themes: the phone's forced dark mode (Honor HwForceDarkManager) must not repaint our views;
         // it blanked Wolfrium's fox in the library while scrolling.
         if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().getDecorView().setForceDarkAllowed(false);
@@ -248,6 +260,7 @@ public final class LibraryActivity extends Activity {
         sheet = new org.wolfnative.sample.WebSheet(this, stage);
         welcomeVoice();
         deleteRetired(GameFiles.retired(GameImport.gamesDir(this))); // left by an interrupted deletion
+        GameLink.releaseUnused(this);
     }
 
     /** First time the app opens: a spoken welcome (res/raw/welcome.mp3) pointing to the guide (Ayuda). */
@@ -376,7 +389,9 @@ public final class LibraryActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         GameImport.cleanInterrupted(this);
+        if (!GameConvert.busy()) deleteRetired(GameFiles.recover(GameImport.gamesDir(this)));
         if (games != null) showGames();
         GameImport.attach(importListener);
         GameConvert.attach(convertListener);
@@ -400,7 +415,7 @@ public final class LibraryActivity extends Activity {
         if (dir != null && allowed != null) {
             File folder = new File(dir);
             try {
-                if (!GameConvert.busy() && folder.getCanonicalPath().startsWith(allowed.getCanonicalPath() + File.separator)) {
+                if (!GameConvert.busy() && !GameLink.busy() && folder.getCanonicalPath().startsWith(allowed.getCanonicalPath() + File.separator)) {
                     GameImport.startLocal(this, folder, importListener);
                     showProgress(getString(R.string.import_convert), null, true, null);
                 }
@@ -419,17 +434,17 @@ public final class LibraryActivity extends Activity {
         super.onSaveInstanceState(out);
         if (pluginFor != null) out.putString("pluginFor", pluginFor.getPath());
         if (savesFor != null) out.putString("savesFor", savesFor.getPath());
+        if (linkFor != null) { out.putString("linkFor", linkFor.getPath()); out.putBoolean("linkThenImport", linkThenImport); }
     }
 
-    @Override protected void onPause() { super.onPause(); GameImport.attach(null); GameConvert.attach(null); hideProgress(); }
+    private boolean resumed;
+    @Override protected void onPause() { super.onPause(); resumed = false; GameImport.attach(null); GameConvert.attach(null); hideProgress(); }
 
-    /** System folder picker (Storage Access Framework): only the chosen folder becomes readable, nothing is written to it. */
+    /** System folder picker (Storage Access Framework): only the chosen folder is within reach, and only its Save is written to. */
     private void pickFolder() {
         if (GameImport.busy()) return;
-        if (GameConvert.busy()) { toast(R.string.convert_busy); return; }
-        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try { startActivityForResult(pick, PICK_FOLDER); }
+        if (GameConvert.busy() || GameLink.busy()) { toast(R.string.convert_busy); return; }
+        try { startActivityForResult(GameLink.picker(), PICK_FOLDER); }
         catch (Exception ex) { toast(R.string.import_failed); }
     }
 
@@ -470,8 +485,15 @@ public final class LibraryActivity extends Activity {
             if (dir != null && result == RESULT_OK && data != null && !pickedFiles(data).isEmpty()) importSaves(dir, pickedFiles(data));
             return;
         }
+        if (request == PICK_LINK) {
+            File dir = linkFor;
+            linkFor = null;
+            if (dir != null && result == RESULT_OK && data != null && data.getData() != null) link(dir, data, linkThenImport);
+            return;
+        }
         if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
-        if (GameConvert.busy()) { toast(R.string.convert_busy); return; }
+        if (GameImport.busy() || GameConvert.busy() || GameLink.busy()) { toast(R.string.convert_busy); return; }
+        GameLink.keepAccess(this, data);
         GameImport.start(this, data.getData(), importListener);
         showProgress(getString(R.string.import_convert), null, true, null);
     }
@@ -510,36 +532,214 @@ public final class LibraryActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 hideProgress();
-                if (existing.isEmpty()) { writeSaves(saves, false); return; }
+                if (existing.isEmpty()) { writeSaves(dir, saves, false); return; }
                 java.util.Collections.sort(existing);
                 sheet.show(org.wolfnative.sample.WebSheet.notice("warning", getString(R.string.saves_replace), getString(R.string.saves_replace_text, String.join(", ", existing)), null,
                         "keep|" + getString(R.string.saves_keep) + "|ghost", "replace|" + getString(R.string.saves_replace_yes) + "|danger"), answer -> {
                     if (!answer.optBoolean("closed")) return;
-                    writeSaves(saves, "replace".equals(answer.optString("id")));
+                    writeSaves(dir, saves, "replace".equals(answer.optString("id")));
                 });
             });
         }, "WolfriumSaves").start();
     }
 
-    private void writeSaves(org.wolfnative.sample.SaveImport saves, boolean replace) {
+    private void writeSaves(File dir, org.wolfnative.sample.SaveImport saves, boolean replace) {
         new Thread(() -> {
             String error = null;
-            try { saves.write(replace); }
+            try { org.wolfnative.sample.SaveLink.exclusive(dir, () -> saves.write(replace)); GameLink.push(getApplicationContext(), dir); }
             catch (Exception e) { android.util.Log.e("Wolfrium", "Save", e); error = e.getClass().getSimpleName() + ": " + e.getMessage(); }
             String failure = error;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (failure != null) notice("error", getString(R.string.saves_import), failure);
-                else savesResult(saves);
+                else savesResult(saves.written(), saves.unread, null);
             });
         }, "WolfriumSaves").start();
     }
 
-    private void savesResult(org.wolfnative.sample.SaveImport saves) {
-        String message = getString(R.string.saves_done, saves.written());
-        if (saves.written() > 0) message += "\n\n" + getString(R.string.saves_how);
-        if (!saves.unread.isEmpty()) message += "\n\n" + getString(R.string.saves_unread) + "\n" + String.join("\n", saves.unread);
-        notice(saves.unread.isEmpty() ? "success" : "warning", getString(R.string.saves_import), message);
+    /** more: something else to say, or null. */
+    private void savesResult(int written, List<String> unread, String more) {
+        String message = getString(R.string.saves_done, written);
+        if (written > 0) message += "\n\n" + getString(R.string.saves_how);
+        if (!unread.isEmpty()) message += "\n\n" + getString(R.string.saves_unread) + "\n" + String.join("\n", unread);
+        if (more != null) message += "\n\n" + more;
+        notice(unread.isEmpty() ? "success" : "warning", getString(R.string.saves_import), message);
+    }
+
+    // ---------------------------------------------------------------- the folder a game is linked to (GameLink)
+
+    /** How long a folder may take to answer: before playing, and while the player is choosing it. */
+    private static final long PLAY_PATIENCE = org.wolfnative.sample.SafSaves.PLAY_PATIENCE, LINK_PATIENCE = 30000;
+
+    private static String button(String id, String label, String style) { return id + "|" + label + "|" + style; }
+
+    /** The game's page, "Save folder": what the link is, and its changes. */
+    private void showLink(File dir) {
+        org.wolfnative.sample.SafSaves folder = org.wolfnative.sample.SafSaves.of(this, dir);
+        org.json.JSONObject ask = folder == null
+            ? org.wolfnative.sample.WebSheet.notice("info", getString(R.string.link_title), getString(R.string.link_text), null,
+                button("cancel", getString(R.string.cancel), "ghost"), button("folder", getString(R.string.link_choose), "primary"))
+            : org.wolfnative.sample.WebSheet.notice("info", getString(R.string.link_title), getString(R.string.link_linked, folder.name), null,
+                button("ok", getString(R.string.ok), "primary"), button("folder", getString(R.string.link_change), "ghost"), button("unlink", getString(R.string.link_unlink), "ghost"));
+        if (folder != null) stacked(ask);
+        sheet.show(ask, a -> {
+            if (!a.optBoolean("closed")) return;
+            if ("folder".equals(a.optString("id"))) pickLink(dir, false);
+            else if ("unlink".equals(a.optString("id"))) unlink(dir);
+        });
+    }
+
+    private static void stacked(org.json.JSONObject notice) { try { notice.put("stack", true); } catch (org.json.JSONException ignored) { } }
+
+    private void unlink(File dir) {
+        if (GameConvert.busy(dir) || GameLink.busy()) { toast(R.string.convert_busy); return; }
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            String error = null;
+            try { GameLink.store(app, dir, null); }
+            catch (Exception e) { error = e.toString(); }
+            String failure = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (failure != null) notice("error", getString(R.string.link_failed), failure);
+                else toast(R.string.link_unlinked);
+            });
+            if (failure == null) try { org.wolfnative.sample.SaveLink.forgetFolder(dir); } // may wait for a folder that does not answer
+            catch (java.io.IOException e) { android.util.Log.w("Wolfrium", "Unlink", e); }
+        }, "WolfriumUnlink").start();
+    }
+
+    private void pickLink(File dir, boolean thenImport) {
+        if (GameImport.busy() || GameConvert.busy() || GameLink.busy()) { toast(R.string.convert_busy); return; }
+        linkFor = dir;
+        linkThenImport = thenImport;
+        try { startActivityForResult(GameLink.picker(), PICK_LINK); }
+        catch (android.content.ActivityNotFoundException ex) { linkFor = null; notice("error", getString(R.string.link_failed), ex.toString()); }
+    }
+
+    /** Links a game to the picked folder: finds the game in it, asks about saves that are in doubt, and makes both the same. */
+    private void link(File dir, Intent picked, boolean thenImport) {
+        if (GameImport.busy() || GameConvert.busy()) { toast(R.string.convert_busy); return; }
+        android.net.Uri tree = picked.getData();
+        GameLink.keepAccess(this, picked);
+        boolean started = GameLink.start(dir, null, LINK_PATIENCE, none -> GameImport.gameFolder(this, new GameImport.SafTree(getContentResolver(), tree)), (node, failure) -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (failure != null) { linkFailed(tree, failure); return; }
+            org.wolfnative.sample.SafSaves folder = GameLink.linkable(this, tree, node);
+            if (folder == null) { linkFailed(tree, new GameImport.UserError(getString(R.string.link_read_only))); return; }
+            GameLink.start(dir, folder, LINK_PATIENCE, org.wolfnative.sample.SaveLink::inspect, (doubt, why) -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (why != null) linkFailed(tree, why);
+                else askLink(dir, folder, doubt, thenImport);
+            });
+        });
+        if (started) showProgress(getString(R.string.link_syncing), null, false, null, getString(R.string.link_title));
+        else toast(R.string.convert_busy);
+    }
+
+    private void linkFailed(android.net.Uri tree, Exception why) {
+        hideProgress();
+        GameLink.releaseUnused(this, tree);
+        notice("error", getString(R.string.link_failed), why instanceof org.wolfnative.sample.SaveLink.Unavailable ? getString(R.string.link_away) + "\n\n" + why.getMessage() : GameImport.message(why));
+    }
+
+    private void askLink(File dir, org.wolfnative.sample.SafSaves folder, org.wolfnative.sample.SaveLink.Doubt doubt, boolean thenImport) {
+        List<String> text = new ArrayList<>();
+        String name = gameName(dir);
+        if (!folder.name.equalsIgnoreCase(name)) text.add(getString(R.string.link_other_name, folder.name, name));
+        if (!doubt.onlyHere.isEmpty()) text.add(getString(R.string.link_only_here, String.join(", ", doubt.onlyHere)));
+        if (!doubt.different.isEmpty()) text.add(getString(R.string.link_different, String.join(", ", doubt.different)));
+        if (text.isEmpty()) { finishLink(dir, folder, java.util.Collections.emptyList(), thenImport); return; }
+        hideProgress();
+        org.json.JSONObject ask = doubt.onlyHere.isEmpty()
+            ? org.wolfnative.sample.WebSheet.notice("warning", getString(R.string.link_title), String.join("\n\n", text), null,
+                button("cancel", getString(R.string.cancel), "ghost"), button("link", getString(R.string.link_yes), "primary"))
+            : org.wolfnative.sample.WebSheet.notice("warning", getString(R.string.link_title), String.join("\n\n", text), null,
+                button("copy", getString(R.string.link_copy), "primary"), button("remove", getString(R.string.link_remove), "danger"), button("cancel", getString(R.string.cancel), "ghost"));
+        if (!doubt.onlyHere.isEmpty()) stacked(ask);
+        sheet.show(ask, a -> {
+            if (!a.optBoolean("closed")) return;
+            String id = a.optString("id");
+            if ("remove".equals(id) || "copy".equals(id) || "link".equals(id)) finishLink(dir, folder, "remove".equals(id) ? doubt.onlyHere : java.util.Collections.emptyList(), thenImport);
+            else GameLink.releaseUnused(this, folder.tree); // the game stays as it was
+        });
+    }
+
+    private void finishLink(File dir, org.wolfnative.sample.SafSaves folder, List<String> remove, boolean thenImport) {
+        android.content.Context app = getApplicationContext();
+        boolean started = !GameConvert.busy() && GameLink.start(dir, folder, LINK_PATIENCE, link -> {
+            // The link first: if the folder then stops answering, the next opening goes on with this folder, and what
+            // is already here from it never reaches the one the game had.
+            link.commit(() -> GameLink.store(app, dir, folder));
+            return GameLink.sync(dir, link, remove);
+        }, (result, failure) -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (failure != null) {
+                org.wolfnative.sample.SafSaves now = org.wolfnative.sample.SafSaves.of(this, dir);
+                if (now == null || !now.tree.equals(folder.tree) || !now.doc.equals(folder.doc)) { linkFailed(folder.tree, failure); return; }
+                hideProgress();
+                notice("warning", getString(R.string.link_away), getString(R.string.link_away_text, folder.name) + "\n\n" + failure.getMessage());
+                return;
+            }
+            hideProgress();
+            Runnable next = () -> { if (thenImport) importAgain(dir); };
+            if (!result.failed.isEmpty() || !result.unreadable.isEmpty()) saveTrouble(result, next);
+            else { toast(getString(R.string.link_done, folder.name)); next.run(); }
+        });
+        if (started) showProgress(getString(R.string.link_syncing), null, false, null, getString(R.string.link_title));
+        else { toast(R.string.convert_busy); GameLink.releaseUnused(this, folder.tree); }
+    }
+
+    private void saveTrouble(org.wolfnative.sample.SaveLink.Result result, Runnable next) {
+        List<String> text = new ArrayList<>();
+        if (!result.unreadable.isEmpty()) text.add(getString(R.string.link_unreadable) + "\n" + String.join("\n", result.unreadable));
+        if (!result.failed.isEmpty()) text.add(getString(R.string.link_later) + "\n" + String.join("\n", result.failed));
+        sheet.show(org.wolfnative.sample.WebSheet.notice("warning", getString(R.string.link_title), String.join("\n\n", text), null, button("ok", getString(R.string.ok), "primary")),
+            a -> { if (a.optBoolean("closed")) next.run(); });
+    }
+
+    /** Makes the saves of a linked game and its folder the same, then plays. A folder out of reach never stops the player. */
+    private void syncThenPlay(File dir, org.wolfnative.sample.SafSaves folder, Runnable play) {
+        Runnable slow = () -> { if (resumed && GameLink.busy(dir)) showProgress(getString(R.string.link_syncing), null, false, null, gameName(dir)); };
+        boolean started = GameLink.start(dir, folder, PLAY_PATIENCE, link -> GameLink.sync(dir, link, java.util.Collections.emptyList()), (result, failure) -> {
+            stage.removeCallbacks(slow);
+            if (isFinishing() || isDestroyed()) return;
+            hideProgress();
+            if (!resumed) return; // the player went elsewhere meanwhile
+            if (failure == null) {
+                if (!result.failed.isEmpty()) toast(R.string.link_later);
+                if (result.unreadable.isEmpty()) play.run();
+                else { result.failed.clear(); saveTrouble(result, play); }
+                return;
+            }
+            sheet.show(org.wolfnative.sample.WebSheet.notice("warning", getString(R.string.link_away), getString(R.string.link_away_text, folder.name), failure.getMessage(),
+                    button("folder", getString(R.string.link_choose), "ghost"), button("play", getString(R.string.link_play), "primary")), a -> {
+                if (!a.optBoolean("closed")) return;
+                if ("folder".equals(a.optString("id"))) pickLink(dir, false);
+                else if ("play".equals(a.optString("id"))) play.run();
+            });
+        });
+        if (started) stage.postDelayed(slow, 700);
+        else toast(R.string.convert_busy);
+    }
+
+    /** "Import again": from the folder when the game is linked. */
+    private void importAgain(File dir) {
+        if (org.wolfnative.sample.SafSaves.of(this, dir) == null) { askFolder(dir, getString(R.string.link_none)); return; }
+        if (GameImport.busy() || GameLink.busy() || !GameConvert.startAgain(this, dir, convertListener)) { toast(R.string.convert_busy); return; }
+        convertListener.converting(dir);
+    }
+
+    /** "Import again" has no folder to read. */
+    private void askFolder(File dir, String why) {
+        org.json.JSONObject ask = org.wolfnative.sample.WebSheet.notice("warning", why, getString(R.string.again_text), null,
+            button("folder", getString(R.string.link_choose), "primary"), button("copy", getString(R.string.again_copy), "ghost"), button("cancel", getString(R.string.cancel), "ghost"));
+        stacked(ask);
+        sheet.show(ask, a -> {
+            if (!a.optBoolean("closed")) return;
+            if ("folder".equals(a.optString("id"))) pickLink(dir, true);
+            else if ("copy".equals(a.optString("id"))) reconvert(dir, false);
+        });
     }
 
     private String fileName(android.net.Uri uri) {
@@ -799,7 +999,8 @@ public final class LibraryActivity extends Activity {
 
     /** Takes the game and its settings out at once; its files are deleted in the background. */
     private void deleteGame(File dir) {
-        if (GameConvert.busy(dir)) { toast(R.string.convert_busy); return; }
+        if (GameConvert.busy(dir) || GameLink.busy(dir)) { toast(R.string.convert_busy); return; }
+        org.wolfnative.sample.SafSaves folder = org.wolfnative.sample.SafSaves.of(this, dir);
         File doomed = GameFiles.retire(dir);
         String id = dir.getName(); // GameSettings.id: per-game keys are "game.<folder>."
         getSharedPreferences("library", MODE_PRIVATE).edit().remove("added:" + id).remove("played:" + id).apply();
@@ -811,6 +1012,7 @@ public final class LibraryActivity extends Activity {
         }
         showGames();
         deleteRetired(doomed);
+        if (folder != null) GameLink.releaseUnused(this, folder.tree);
     }
 
     private void deleteRetired(File... folders) {
@@ -821,6 +1023,7 @@ public final class LibraryActivity extends Activity {
     private void selectEngine(File dir, org.json.JSONObject info) {
         boolean es = "es".equals(Locale.getDefault().getLanguage());
         String title = info.optString("title", dir.getName());
+        org.wolfnative.sample.SafSaves folder = org.wolfnative.sample.SafSaves.of(this, info);
         // The page shows the name the library shows (Game.dat's title can be a credit line, e.g. "Translated by ...").
         org.json.JSONObject menu = org.wolfnative.sample.WebSheet.menu("play", info.optString("name", title), null, false,
             hasRetrom()
@@ -832,6 +1035,7 @@ public final class LibraryActivity extends Activity {
             org.wolfnative.sample.WebSheet.section(null,
                 org.wolfnative.sample.WebSheet.item("plugins", "plugin", getString(R.string.plugins), null),
                 org.wolfnative.sample.WebSheet.item("saves", "folder", getString(R.string.saves_import), getString(R.string.saves_import_detail)),
+                org.wolfnative.sample.WebSheet.item("link", "folder", getString(R.string.link_title), folder == null ? getString(R.string.link_off) : folder.name),
                 org.wolfnative.sample.WebSheet.item("reimport", "refresh", es ? "Reimportar" : "Import again", null),
                 org.wolfnative.sample.WebSheet.item("cover", "photo", es ? "Cambiar foto" : "Change picture", null)));
         File log = org.wolfnative.sample.GameLog.of(dir);
@@ -845,7 +1049,8 @@ public final class LibraryActivity extends Activity {
             String id = action.optString("id");
             if ("native".equals(id)) openImported(dir,info);
             else if ("retrom".equals(id)) openWeb(dir,title,id);
-            else if ("reimport".equals(id)) reconvert(dir, false);
+            else if ("reimport".equals(id)) importAgain(dir);
+            else if ("link".equals(id)) showLink(dir);
             else if ("plugins".equals(id)) showPlugins(dir);
             else if ("saves".equals(id)) pickSaves(dir);
             else if ("log".equals(id)) {
@@ -885,9 +1090,9 @@ public final class LibraryActivity extends Activity {
         },"WolfriumWebIndex").start();
     }
 
-    /** Opens an imported game, converting it again first when it was converted by an older Wolfrium. */
+    /** Opens an imported game, converting it again first when it was converted by an older Wolfrium, with its folder's saves. */
     private void openImported(File dir, org.json.JSONObject info) {
-        if (GameConvert.busy(dir)) { toast(R.string.convert_busy); return; }
+        if (GameConvert.busy(dir) || GameLink.busy()) { toast(R.string.convert_busy); return; }
         Runnable play = () -> {
             Intent game = new Intent(this, org.wolfnative.sample.MainActivity.class).putExtra("gameDir", dir.getAbsolutePath());
             game.putExtra("libraryName", info.optString("name", dir.getName()));
@@ -898,13 +1103,17 @@ public final class LibraryActivity extends Activity {
             try { startActivity(game); }
             catch (Exception ex) { toast(R.string.open_failed); }
         };
-        if (info.optInt("converter", 1) >= org.wolfnative.sample.WolfImporter.CONVERTER_VERSION) { play.run(); return; }
+        if (info.optInt("converter", 1) >= org.wolfnative.sample.WolfImporter.CONVERTER_VERSION) {
+            org.wolfnative.sample.SafSaves folder = org.wolfnative.sample.SafSaves.of(this, dir);
+            if (folder == null) play.run(); else syncThenPlay(dir, folder, play);
+            return;
+        }
         reconvert(dir, true);
     }
 
     /** Converts an imported game's data again in the background (GameConvert); `play` opens it when done. */
     private void reconvert(File dir, boolean play) {
-        if (GameImport.busy() || !GameConvert.start(this, dir, play, convertListener)) { toast(R.string.convert_busy); return; }
+        if (GameImport.busy() || GameLink.busy() || !GameConvert.start(this, dir, play, convertListener)) { toast(R.string.convert_busy); return; }
         convertListener.converting(dir);
     }
 

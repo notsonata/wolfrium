@@ -338,6 +338,8 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         new Thread(() -> {
             try {
                 GameLog.exits(this, logFile());
+                if (gameDir != null && state != null) SafSaves.reopened(getApplicationContext(), gameDir, log::step);
+                if (gameDir != null) savePush = SavePush.of(getApplicationContext(), gameDir, log::step);
                 loadData();
                 runOnUiThread(() -> { try { if (!isFinishing() && !isDestroyed()) startGame(); } finally { loaded.countDown(); } });
             } catch (Throwable ex) {
@@ -2009,6 +2011,10 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
     @Override public void endGame() { if (!dryRun) handler.post(this::finish); }
     @Override public void approximate(int code, String reason) { record(T("Aproximado: comando ", "Approximated: command ") + code + " · " + reason); }
 
+    /** Takes the saves to the Save folder this game is linked to (SaveLink); null when it is not linked. */
+    volatile SavePush savePush;
+    @Override public void savesChanged() { if (!dryRun && savePush != null) savePush.changed(); }
+
     File saveRoot() {
         return dryRun ? new File(getCacheDir(), "validation-saves") : gameDir != null ? new File(gameDir, "saves") : new File(getFilesDir(), "saves/" + getPackageName());
     }
@@ -2140,7 +2146,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         snap.put("state", new JSONObject().put("map", mapId).put("x", hero.x).put("y", hero.y).put("direction", hero.direction)
             .put("bgm", musicFile).put("heroGraphic", heroGraphic).put("pictures", pics.snapshot()));
         saveState().writeTo(snap.getJSONObject("state"));
-        try { SaveFile.replace(file, snap.toString().getBytes("UTF-8")); }
+        try { SaveFile.replace(file, snap.toString().getBytes("UTF-8")); savesChanged(); }
         catch (IOException e) { saveFailed(file, e); }
     }
 
@@ -2428,6 +2434,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
             shot.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, png ? 100 : 85, out);
         } catch (Exception e) { record(T("Captura no guardada: ", "Screenshot not saved: ") + path + " · " + e); }
+        savesChanged();
         // Pictures showing this file switch to the new shot (manual): the cached copy goes.
         String name = file.getName().toLowerCase(Locale.ROOT);
         for (String key : images.snapshot().keySet()) if (key.replace('\\', '/').toLowerCase(Locale.ROOT).endsWith("/" + name)) images.remove(key);
@@ -2440,12 +2447,13 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         if (file == null) { approximate(1000, T("Operación de archivo fuera de Save: ", "File operation outside Save: ") + path); return; }
         try {
             if (sub == 1) file.mkdirs();
-            else if (sub == 3) file.delete();
+            else if (sub == 3) { if (savePush != null) SaveLink.delete(gameDir, file); else file.delete(); }
             else {
                 File to = proFile(other);
                 if (to == null) { approximate(1000, T("Copia fuera de Save: ", "Copy outside Save: ") + other); return; }
                 java.nio.file.Files.copy(file.toPath(), to.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
+            savesChanged();
         } catch (Exception e) { record(T("Operación de archivo " + sub + " fallida: ", "File operation " + sub + " failed: ") + path + " · " + e); }
     }
 
@@ -2512,6 +2520,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             File target = saveFile(path.replace('\\', '/'));
             target.getParentFile().mkdirs();
             java.nio.file.Files.write(target.toPath(), encodeGameText(content));
+            savesChanged();
         } catch (Exception e) { record(T("No se pudo exportar: ", "Could not export: ") + path); }
     }
 
@@ -3353,10 +3362,12 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
                 String message;
                 if ("apply".equals(action)) {
                     editor.apply(answer.getJSONObject("changes"));
+                    savesChanged();
                     message = slot == 0 ? T("Aplicado. Guarda en el juego para conservarlo.", "Applied. Save in the game to keep it.")
                         : T("Partida editada. Cárgala antes de volver a guardar.", "Save edited. Load it before saving again.");
                 } else if ("restore".equals(action)) {
                     editor.restore();
+                    savesChanged();
                     message = T("Copia restaurada", "Backup restored");
                 } else return;
                 showCheats(editor,slot,message);
@@ -3667,6 +3678,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
         logState();
         if (watch != null) watch.stop();
         log.flush(); // Android may end the app from here on
+        if (savePush != null) savePush.now();
     }
     /** In the background the decoded images are the bulk of the memory; they are read again when drawn. */
     @Override public void onTrimMemory(int level) {
@@ -3721,7 +3733,7 @@ public class MainActivity extends Activity implements Interpreter.Host, Memory.L
             choreographer.postFrameCallback(tick);
         }
     }
-    @Override protected void onDestroy() { destroyed = true; if (check != null) check.stop(); GameLog.unwatch(log); if (watch != null) watch.stop(); handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { destroyed = true; if (savePush != null) savePush.close(); if (check != null) check.stop(); GameLog.unwatch(log); if (watch != null) watch.stop(); handler.removeCallbacksAndMessages(null); for (MediaPlayer p : new MediaPlayer[]{music, ambience, musicOld, ambienceOld}) if (p != null) p.release(); if (sounds != null) sounds.release(); if (speech != null) speech.shutdown(); super.onDestroy(); }
 
     // ---------------------------------------------------------------- rendering
 

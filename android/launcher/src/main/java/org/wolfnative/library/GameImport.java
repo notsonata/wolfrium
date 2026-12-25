@@ -22,13 +22,14 @@ import java.util.Locale;
 /**
  * "Abrir directorio": copies a WOLF game from a folder the user picked (Storage Access Framework tree) into
  * files/games/<name>, then extracts and converts it with the engine's WolfImporter. Runs on one background thread;
- * the library re-attaches its listener when it is recreated. The original folder is only read.
+ * the library re-attaches its listener when it is recreated. The game is linked to the folder (SaveLink), whose Save is
+ * then the only thing written to.
  */
 final class GameImport {
     interface Listener {
         void progress(String text);
-        /** saves: what happened with the PC saves of the folder, null when it had none. */
-        void done(File game, String name, org.wolfnative.sample.SaveImport saves);
+        /** saves: PC saves of the folder that came with it; unread: "name: reason" of those that could not. */
+        void done(File game, String name, int saves, List<String> unread);
         void failed(String message);
     }
 
@@ -52,7 +53,7 @@ final class GameImport {
 
     /** Removes copies left by an import that was interrupted (process killed). */
     static synchronized void cleanInterrupted(Context c) {
-        if (running != null) return;
+        if (running != null || GameConvert.busy()) return;
         File[] list = gamesDir(c).listFiles((d, n) -> n.startsWith(".importing"));
         if (list != null) for (File f : list) org.wolfnative.sample.WolfImporter.delete(f);
     }
@@ -112,6 +113,8 @@ final class GameImport {
 
     static final class SafTree implements Tree {
         final ContentResolver cr; final Uri tree;
+        /** A list the provider has not finished, or has failed to, is an error. */
+        boolean whole;
         SafTree(ContentResolver cr, Uri tree) { this.cr = cr; this.tree = tree; }
         public Node root() {
             String id = DocumentsContract.getTreeDocumentId(tree);
@@ -127,6 +130,9 @@ final class GameImport {
             String[] cols = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE};
             try (Cursor c = cr.query(uri, cols, null, null, null)) {
                 if (c == null) throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("No se pudo leer la carpeta ", "Could not read the folder ") + dir.name);
+                android.os.Bundle extras = c.getExtras();
+                if (whole && extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING) || extras.getString(DocumentsContract.EXTRA_ERROR) != null))
+                    throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("No se pudo leer entera la carpeta ", "Could not read the whole folder ") + dir.name);
                 while (c.moveToNext())
                     out.add(new Node(c.getString(0), c.getString(1), Document.MIME_TYPE_DIR.equals(c.getString(2)), c.isNull(3) ? 0 : c.getLong(3)));
             }
@@ -216,29 +222,130 @@ final class GameImport {
 
     // ---------------------------------------------------------------- import
 
-    private static void run(Context c, Uri tree) { run(c, new SafTree(c.getContentResolver(), tree)); }
+    private static void run(Context c, Uri tree) {
+        run(c, new SafTree(c.getContentResolver(), tree));
+        GameLink.releaseUnused(c, tree); // a failed import, or a folder that cannot be linked
+    }
+
+    /** The only game of a picked folder (see locate). */
+    private static Object[] single(Context c, Tree t, Node picked) throws Exception {
+        List<Object[]> candidates = locate(t, picked);
+        if (candidates.isEmpty()) throw new UserError(c.getString(R.string.import_no_game));
+        if (candidates.size() > 1) {
+            StringBuilder names = new StringBuilder();
+            for (Object[] g : candidates) names.append(names.length() == 0 ? "" : ", ").append(((Node) g[0]).name);
+            throw new UserError(c.getString(R.string.import_several, names));
+        }
+        return candidates.get(0);
+    }
+
+    /** The game's folder in a tree picked to link a game. */
+    static Node gameFolder(Context c, Tree t) throws Exception {
+        Node folder = (Node) single(c, t, t.root())[0];
+        if (folder == null) throw new UserError(c.getString(R.string.import_no_game)); // its Data: the Save beside it is out of reach
+        return folder;
+    }
 
     private static void run(Context c, Tree t) {
         File work = null;
-        long needed = 0;
         try {
             post(c.getString(R.string.import_scan));
             Node picked = t.root();
-            List<Object[]> candidates = locate(t, picked);
-            if (candidates.isEmpty()) throw new UserError(c.getString(R.string.import_no_game));
-            if (candidates.size() > 1) {
-                StringBuilder names = new StringBuilder();
-                for (Object[] g : candidates) names.append(names.length() == 0 ? "" : ", ").append(((Node) g[0]).name);
-                throw new UserError(c.getString(R.string.import_several, names));
-            }
-            Object[] found = candidates.get(0);
+            Object[] found = single(c, t, picked);
             Node gameFolder = (Node) found[0];
-            @SuppressWarnings("unchecked") List<Node> kids = (List<Node>) found[1];
+            String name = gameFolder == null ? picked.name : gameFolder.name;
+            work = workDir(c);
+            JSONObject info = build(c, t, found, name, work, GameImport::post);
+            int written = 0;
+            List<String> unread = null;
+            if (gameFolder != null) {
+                org.wolfnative.sample.SafSaves link = t instanceof SafTree ? GameLink.linkable(c, ((SafTree) t).tree, gameFolder) : null;
+                boolean synced = false;
+                if (link != null) {
+                    info.put(org.wolfnative.sample.SafSaves.LINK, link.json());
+                    try {
+                        org.wolfnative.sample.SaveLink.Result r = link.link(work).sync(java.util.Collections.emptySet());
+                        for (String file : r.pulled) if (org.wolfnative.sample.SaveImport.isSave(file)) written++;
+                        List<String> left = new ArrayList<>(r.unreadable);
+                        left.addAll(r.failed);
+                        if (written > 0 || !left.isEmpty()) unread = left;
+                        synced = true;
+                    } catch (Exception e) { android.util.Log.w("Wolfrium", "Save folder", e); } // tried again when the game opens
+                }
+                if (!synced) try {
+                    org.wolfnative.sample.SaveImport saves = saves(t, named(found), work);
+                    if (saves != null) { written = saves.written(); unread = saves.unread; }
+                } catch (Exception e) { android.util.Log.w("Wolfrium", "PC saves", e); } // the game is whole without them
+            }
+            GameFiles.writeInfo(work, info);
+            File target = org.wolfnative.sample.WolfImporter.newGameDir(gamesDir(c), name);
+            if (!work.renameTo(target)) throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("No se pudo mover el juego importado", "Could not move the imported game"));
+            int count = written;
+            List<String> left = unread;
+            finish(l -> l.done(target, name, count, left));
+        } catch (Throwable e) {
+            if (work != null) org.wolfnative.sample.WolfImporter.delete(work);
+            android.util.Log.e("Wolfrium", "Import", e);
+            org.wolfnative.sample.GameLog.failure(c, "Import", e);
+            finish(l -> l.failed(message(e)));
+        }
+    }
+
+    static String message(Throwable e) { return e instanceof UserError ? e.getMessage() : e.getClass().getSimpleName() + ": " + e.getMessage(); }
+
+    private static File workDir(Context c) {
+        File games = gamesDir(c);
+        games.mkdirs();
+        return new File(games, ".importing-" + System.currentTimeMillis());
+    }
+
+    /**
+     * "Import again" for a linked game: a new copy of the folder's data, converted, takes the game's place; everything
+     * the player has in the game stays (GameFiles.swap). Fails with SaveLink.Unavailable when the folder cannot be read.
+     * Returns what is left of the old copy, to be deleted. Runs in GameConvert.
+     */
+    static File again(Context context, File game) throws Exception {
+        Context c = appContext(context);
+        org.wolfnative.sample.SafSaves link = org.wolfnative.sample.SafSaves.of(c, game);
+        if (link == null) throw new org.wolfnative.sample.SaveLink.Unavailable(c.getString(R.string.link_none), null);
+        SafTree t = new SafTree(c.getContentResolver(), link.tree);
+        t.whole = true;
+        Object[] found;
+        try {
+            Node folder = new Node(link.doc, link.name, true, 0);
+            List<Object[]> games = locate(t, folder);
+            if (games.size() != 1 || games.get(0)[0] != folder) throw new java.io.IOException(c.getString(R.string.import_no_game));
+            found = games.get(0);
+        } catch (Exception e) { throw new org.wolfnative.sample.SaveLink.Unavailable(e.getMessage(), e); }
+        File work = workDir(c);
+        try {
+            JSONObject fresh = build(c, t, found, link.name, work, step -> {});
+            File[] old = {null};
+            org.wolfnative.sample.SaveLink.exclusive(game, () -> {
+                JSONObject info = GameFiles.readInfo(game);
+                if (info == null) throw new java.io.FileNotFoundException(game.getName());
+                try { GameFiles.writeInfo(work, GameFiles.mergeInfo(info, fresh)); }
+                catch (org.json.JSONException e) { throw new java.io.IOException(e); }
+                old[0] = GameFiles.swap(game, work);
+            });
+            return old[0];
+        } catch (Throwable e) {
+            org.wolfnative.sample.WolfImporter.delete(work); // gone already once the swap has begun
+            throw e;
+        }
+    }
+
+    @SuppressWarnings("unchecked") private static List<Node> named(Object[] found) { return (List<Node>) found[1]; }
+
+    /** Copies the game's data to `work` and converts it. found: from locate(). Returns its wolfrium.json, not written yet. */
+    private static JSONObject build(Context c, Tree t, Object[] found, String name, File work, java.util.function.Consumer<String> progress) throws Exception {
+        long needed = 0;
+        try {
+            Node gameFolder = (Node) found[0];
+            List<Node> kids = named(found);
             List<Object[]> files = new ArrayList<>(); // {Node, path inside the game copy}
-            String name;
             if (gameFolder == null) { // the Data folder itself was picked
                 collect(t, (Node) found[2], "Data/", files);
-                name = picked.name;
             } else {
                 Node data = named(kids, "Data", true), single = named(kids, "Data.wolf", false);
                 if (data != null) collect(t, data, "Data/", files);
@@ -247,15 +354,11 @@ final class GameImport {
                     String n = k.name.toLowerCase(Locale.ROOT);
                     if (!k.dir && (n.endsWith(".ttf") || n.endsWith(".otf") || n.endsWith(".ttc"))) files.add(new Object[]{k, "root/" + k.name});
                 }
-                name = gameFolder.name;
             }
             long total = 0, packed = 0;
             for (Object[] f : files) { Node n = (Node) f[0]; total += n.size; if (archive(n.name)) packed += n.size; }
-            File games = gamesDir(c);
-            games.mkdirs();
             needed = spaceNeeded(total, packed);
-            if (games.getUsableSpace() < needed) throw new UserError(c.getString(R.string.import_no_space, (int) (needed >> 20)));
-            work = new File(games, ".importing-" + System.currentTimeMillis());
+            if (work.getParentFile().getUsableSpace() < needed) throw new UserError(c.getString(R.string.import_no_space, (int) (needed >> 20)));
             new File(work, "root").mkdirs();
             long copied = 0; int lastMb = -1, totalMb = (int) (total >> 20);
             byte[] buffer = new byte[1 << 16];
@@ -269,14 +372,14 @@ final class GameImport {
                         o.write(buffer, 0, r);
                         copied += r;
                         int mb = (int) (copied >> 20);
-                        if (mb != lastMb) { lastMb = mb; post(c.getString(R.string.import_copy, mb, totalMb)); }
+                        if (mb != lastMb) { lastMb = mb; progress.accept(c.getString(R.string.import_copy, mb, totalMb)); }
                     }
                 }
                 if (n.size > 0 && out.length() != n.size)
                     throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("Copia incompleta de ", "Incomplete copy of ") + n.name + " (" + out.length() + "/" + n.size + " bytes)");
             }
             long t0 = android.os.SystemClock.elapsedRealtime();
-            JSONObject config = org.wolfnative.sample.WolfImporter.prepare(work, step -> post(
+            JSONObject config = org.wolfnative.sample.WolfImporter.prepare(work, step -> progress.accept(
                 step.equals("convert") ? c.getString(R.string.import_convert) : c.getString(R.string.import_extract, step)));
             android.util.Log.i("Wolfrium", "Import " + name + ": " + (total >> 20) + " MB copied, prepared in " + (android.os.SystemClock.elapsedRealtime() - t0) + " ms");
             JSONObject info = new JSONObject().put("name", name).put("imported", System.currentTimeMillis()).put("title", config.optString("title"))
@@ -295,23 +398,12 @@ final class GameImport {
                     } catch (Exception ignored) { /* Optional metadata. A Data-only import is valid too. */ }
                 }
             }
-            org.wolfnative.sample.SaveImport saves = null;
-            if (gameFolder != null) try { saves = saves(t, kids, work); }
-            catch (Exception e) { android.util.Log.w("Wolfrium", "PC saves", e); } // the game is whole without them
-            java.nio.file.Files.write(new File(work, "wolfrium.json").toPath(), info.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            File target = org.wolfnative.sample.WolfImporter.newGameDir(games, name);
-            if (!work.renameTo(target)) throw new java.io.IOException(org.wolfnative.sample.AppLanguage.tr("No se pudo mover el juego importado", "Could not move the imported game"));
-            File game = target;
-            org.wolfnative.sample.SaveImport pcSaves = saves;
-            finish(l -> l.done(game, name, pcSaves));
+            return info;
         } catch (Throwable e) {
-            if (work != null) org.wolfnative.sample.WolfImporter.delete(work);
-            String message = e instanceof UserError ? e.getMessage()
-                    : org.wolfnative.sample.WolfImporter.noSpace(e) ? c.getString(R.string.import_no_space, (int) (needed >> 20))
-                    : e.getClass().getSimpleName() + ": " + e.getMessage();
-            android.util.Log.e("Wolfrium", "Import", e);
-            org.wolfnative.sample.GameLog.failure(c, "Import", e);
-            finish(l -> l.failed(message));
+            if (!org.wolfnative.sample.WolfImporter.noSpace(e)) throw e;
+            UserError full = new UserError(c.getString(R.string.import_no_space, (int) (needed >> 20)));
+            full.initCause(e);
+            throw full;
         }
     }
 

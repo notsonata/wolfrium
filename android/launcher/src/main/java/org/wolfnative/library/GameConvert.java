@@ -21,6 +21,8 @@ final class GameConvert {
         /** `play`: the player was opening the game. */
         void done(File game, boolean play);
         void failed(String message);
+        /** "Import again": the folder the game is linked to cannot be read. The game is as it was. */
+        void noFolder(File game);
     }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -46,6 +48,30 @@ final class GameConvert {
         running = game;
         android.content.Context app = c.getApplicationContext();
         new Thread(() -> run(app, game, play), "wolfrium-reconvert").start();
+        return true;
+    }
+
+    /** Reads a linked game's data from its folder again (GameImport.again). False when a conversion is already running. */
+    static synchronized boolean startAgain(android.content.Context c, File game, Listener l) {
+        if (running != null) return false;
+        listener = l;
+        running = game;
+        android.content.Context app = c.getApplicationContext();
+        new Thread(() -> {
+            try {
+                File old = GameImport.again(app, game);
+                finish(l2 -> l2.done(game, false));
+                WolfImporter.delete(old);
+            } catch (org.wolfnative.sample.SaveLink.Unavailable e) {
+                android.util.Log.w("Wolfrium", "Import again", e);
+                org.wolfnative.sample.GameLog.note(game, "IMPORT AGAIN: folder not available: " + e.getMessage());
+                finish(l2 -> l2.noFolder(game));
+            } catch (Throwable e) {
+                android.util.Log.e("Wolfrium", "Import again", e);
+                org.wolfnative.sample.GameLog.failure(app, "Import again: " + game.getName(), e);
+                finish(l2 -> l2.failed(GameImport.message(e)));
+            }
+        }, "wolfrium-import-again").start();
         return true;
     }
 

@@ -110,4 +110,94 @@ public class GameFilesTest {
     }
 
     private static void assertTrueRename(File from, File to) { org.junit.Assert.assertTrue(from.renameTo(to)); }
+
+    // ---------------------------------------------------------------- importing again (swap)
+
+    private static void write(File file, String s) throws Exception { file.getParentFile().mkdirs(); Files.write(file.toPath(), s.getBytes(StandardCharsets.UTF_8)); }
+
+    /** {games, the game with all the player has in it, the new copy}. */
+    private File[] imported() throws Exception {
+        File games = temp.newFolder(), game = new File(games, "Game"), fresh = new File(games, ".importing-1");
+        for (File dir : new File[]{game, fresh}) {
+            String which = dir == game ? "old" : "new";
+            write(new File(dir, "Data/a.txt"), which);
+            write(new File(dir, "json/game.json"), "{}");
+            write(new File(dir, "root/f.ttf"), which);
+            write(new File(dir, "wolfrium.json"), "{\"name\":\"" + which + "\"}");
+        }
+        write(new File(game, "saves/Save/SaveData01.sav"), "mine");
+        write(new File(game, ".saves-undo/Save/SaveData01.sav.bak"), "undo");
+        write(new File(game, ".saves-link/base.json"), "base");
+        write(new File(game, "plugins/p/plugin.json"), "{}");
+        write(new File(game, "cover.jpg"), "photo");
+        write(new File(game, "log.txt"), "log");
+        return new File[]{games, game, fresh};
+    }
+
+    private static void hasAllOfThePlayers(File game) throws Exception {
+        assertEquals("mine", text(new File(game, "saves/Save/SaveData01.sav")));
+        assertEquals("undo", text(new File(game, ".saves-undo/Save/SaveData01.sav.bak")));
+        assertEquals("base", text(new File(game, ".saves-link/base.json")));
+        assertTrue(new File(game, "plugins/p/plugin.json").isFile());
+        assertEquals("photo", text(new File(game, "cover.jpg")));
+        assertEquals("log", text(new File(game, "log.txt")));
+        assertNotNull(GameFiles.readInfo(game));
+        assertEquals("Data and wolfrium.json of one copy", text(new File(game, "Data/a.txt")), GameFiles.readInfo(game).getString("name"));
+        assertEquals(text(new File(game, "Data/a.txt")), text(new File(game, "root/f.ttf")));
+    }
+
+    @Test public void importingAgainChangesTheDataAndKeepsTheRest() throws Exception {
+        File[] f = imported();
+        File old = GameFiles.swap(f[1], f[2]);
+        hasAllOfThePlayers(f[1]);
+        assertEquals("new", text(new File(f[1], "Data/a.txt")));
+        assertEquals("old", text(new File(old, "Data/a.txt")));
+        assertEquals("deleted at the next start if not now", old, GameFiles.retired(f[0])[0]);
+        assertEquals(0, GameFiles.recover(f[0]).length);
+    }
+
+    @Test public void aSwapCutAtAnyStepIsEndedWithoutLosingSaves() throws Exception {
+        final class Killed extends Error { }
+        int steps = 0;
+        for (boolean ended = false; !ended; steps++) {
+            File[] f = imported();
+            int[] left = {steps};
+            try {
+                GameFiles.swap(f[1], f[2], (from, to) -> { if (left[0]-- == 0) throw new Killed(); return from.renameTo(to); });
+                ended = true;
+            } catch (Killed e) { }
+            // What the start-up removes without looking must not hold the saves at any moment.
+            for (File doomed : f[0].listFiles((d, n) -> n.startsWith(".importing") || n.startsWith(".deleting-")))
+                assertFalse("step " + steps, new File(doomed, "saves").exists());
+            for (File rest : GameFiles.recover(f[0])) assertFalse("step " + steps, new File(rest, "saves").exists());
+            hasAllOfThePlayers(f[1]);
+            assertEquals("recovered once and for all", 0, GameFiles.recover(f[0]).length);
+        }
+        assertTrue("steps " + steps, steps > 8);
+    }
+
+    @Test public void aStepThatFailsLeavesTheGameAsItWas() throws Exception {
+        int steps = 0;
+        for (boolean ended = false; !ended; steps++) {
+            File[] f = imported();
+            int[] left = {steps};
+            try {
+                GameFiles.swap(f[1], f[2], (from, to) -> left[0]-- != 0 && from.renameTo(to));
+                ended = true;
+            } catch (java.io.IOException e) {
+                assertEquals("step " + steps, "old", text(new File(f[1], "Data/a.txt")));
+                assertEquals(0, GameFiles.recover(f[0]).length);
+            }
+            hasAllOfThePlayers(f[1]);
+        }
+        assertTrue("steps " + steps, steps > 8);
+    }
+
+    @Test public void infoOfAnImportedAgainGameKeepsWhatIsThePlayers() throws Exception {
+        JSONObject old = new JSONObject("{\"name\":\"Mine\",\"cover\":\"cover.jpg\",\"status\":\"complete\",\"link\":{\"tree\":\"t\"},\"imported\":1,\"title\":\"a\",\"converter\":3,\"playerVersion\":220}");
+        JSONObject info = GameFiles.mergeInfo(old, new JSONObject("{\"name\":\"Folder\",\"imported\":2,\"title\":\"b\",\"converter\":4}"));
+        assertEquals("Mine cover.jpg complete t 1", info.getString("name") + " " + info.getString("cover") + " " + info.getString("status") + " " + info.getJSONObject("link").getString("tree") + " " + info.getInt("imported"));
+        assertEquals("b 4", info.getString("title") + " " + info.getInt("converter"));
+        assertFalse("read from a Game.exe that is not there now", info.has("playerVersion"));
+    }
 }

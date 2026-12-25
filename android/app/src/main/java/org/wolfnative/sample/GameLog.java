@@ -126,6 +126,9 @@ public final class GameLog {
         return out.toString().trim();
     }
 
+    /** A line in the log of a game that is not running. */
+    public static void note(File game, String text) { append(of(game), time("yyyy-MM-dd HH:mm:ss") + " " + text + "\n"); }
+
     /** A failure outside a game (importing), with the phone's details. */
     public static void failure(Context c, String title, Throwable e) {
         try { if (c != null && c.getFilesDir() != null) append(ofImports(c), "\n==== " + time("yyyy-MM-dd HH:mm:ss") + " " + title + "\n" + device(c) + "\n" + trace(e) + "\n"); }

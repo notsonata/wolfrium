@@ -61,6 +61,7 @@ Winlator (and similar apps) run the Windows `Game.exe` inside an emulated Window
 - Game library with covers.
 - Imports unpacked game folders, including encrypted `.wolf` archives.
 - Save files that work with each game's own save system.
+- Linked to the game's folder: saves you add, replace or delete in its `Save` folder change in the game when you open it, and the ones you make are written there, in Wolfrium's own format.
 - Configurable touch gamepad and keyboard support.
 - Full-screen scaling, composed at the game's original resolution.
 - English and Spanish interface.
@@ -120,7 +121,7 @@ Tests:
 | Folder | Contents |
 |---|---|
 | `android/app` | The engine (event interpreter, maps, pictures, audio) |
-| `android/launcher` | The Wolfrium app: library, import and settings |
+| `android/launcher` | The Wolfrium app: library, import, link to the game's folder and settings |
 | `android/ui-web` | Library interface |
 | `android/engine-assets` | Fonts and interface packaged into the app |
 
@@ -139,7 +140,7 @@ Partly. WOLF 1 and 2 games have the best support; WOLF 3 and Pro games are in de
 No. Wolfrium is only for games made with WOLF RPG Editor (ウディタ / WOLF RPGエディター).
 
 **Can I use my PC saves?**
-Yes, in beta. If the folder you import has a `Save` folder, its `.sav` files come with the game. For a game already in the library, tap it and choose **Import PC saves**. Then load them from the game's own menu. Variables, databases, party, map position, music and pictures are restored; map events start again from their map. Saves of WOLF Pro games with their own encryption are not supported, and Wolfrium's saves cannot be taken back to the PC.
+Yes, in beta. If the folder you import has a `Save` folder, its `.sav` files come with the game, and the game stays linked to that folder. A game imported by an earlier version is linked from its page: tap it and choose **Save folder**. To add single files, choose **Import PC saves**. Then load them from the game's own menu. Variables, databases, party, map position, music and pictures are restored; map events start again from their map. Saves of WOLF Pro games with their own encryption are not supported, and the PC player cannot open the saves Wolfrium writes, so keep a copy of your PC saves if you go on playing there.
 
 **A game stops with a warning, or freezes. How do I report it?**
 Choose **Save log** in the warning, in the game's menu (**More**) or on the game's page in the library. On Android 10 or newer it is saved to `Download/Wolfrium` and you can send it from there; on Android 8 and 9 you choose where to send it. It holds the command that failed with its variables and texts (a name you typed in the game can be among them), the last steps of the game, what the app was doing if it froze, Android's record of the last times Wolfrium closed (Android 11 or newer), and your phone's model and Android version. Wolfrium never sends it by itself.

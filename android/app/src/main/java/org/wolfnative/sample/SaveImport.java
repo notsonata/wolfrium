@@ -29,10 +29,12 @@ public final class SaveImport {
     /** game: its folder in the library, already converted. */
     public SaveImport(File game) {
         root = new File(game, "saves");
-        int page = 932;
-        try { page = new JSONObject(new String(Files.readAllBytes(new File(game, "json/game.json").toPath()), StandardCharsets.UTF_8)).optInt("textCodePage", 932); }
-        catch (IOException | JSONException ignored) { } // only names inside the save depend on it
-        codePage = page;
+        codePage = codePage(game);
+    }
+
+    static int codePage(File game) {
+        try { return new JSONObject(new String(Files.readAllBytes(new File(game, "json/game.json").toPath()), StandardCharsets.UTF_8)).optInt("textCodePage", 932); }
+        catch (IOException | JSONException ignored) { return 932; } // only names inside the save depend on it
     }
 
     public static boolean isSave(String name) { return name != null && name.toLowerCase(Locale.ROOT).endsWith(".sav"); }
@@ -85,7 +87,7 @@ public final class SaveImport {
 
     /** Windows ignores case in file names, so an existing one that differs only in case is the same file. */
     private File target(String name) { return entry(entry(root, "Save"), name); }
-    private static File entry(File dir, String name) {
+    static File entry(File dir, String name) {
         String[] names = dir.list();
         if (names != null) for (String n : names) if (n.equalsIgnoreCase(name)) return new File(dir, n);
         return new File(dir, name);

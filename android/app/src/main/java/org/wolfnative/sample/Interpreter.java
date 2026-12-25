@@ -82,6 +82,8 @@ final class Interpreter {
         java.io.File saveFile(String name);
         void saveGame(java.io.File file) throws Exception;
         void loadGame(java.io.File file) throws Exception;
+        /** A file of the save folder was written without saveGame, exportFile and the like. */
+        default void savesChanged() { }
         /** A save of this game, or one copied from the PC. */
         default JSONObject readSave(java.io.File file) throws java.io.IOException { return SaveFile.read(file, 932); }
         /** 270 Remove (0), Insert (1), Replace (2) member `position` (1 = hero, measured) or Remove Graphic (3). */
@@ -1248,6 +1250,7 @@ final class Interpreter {
                 java.nio.file.Files.write(tmp, partialSnapshot.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 java.nio.file.Files.move(tmp, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                host.savesChanged();
             } finally { java.nio.file.Files.deleteIfExists(tmp); }
         } finally {
             partialFile = null;
